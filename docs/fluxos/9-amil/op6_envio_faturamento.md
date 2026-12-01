@@ -1,22 +1,22 @@
-# Fluxo Passo a Passo: Rotina 6 (Envio de Faturamento) - Amil
+# OP6 — Enviar Digitação de Faturamento (SADT) AMIL
 
+**Status: IMPLEMENTADO e testado (`backend/tests/test_amil_op6.py`) — contrato confirmado por HAR (`envio_fat_tem.har`, 2026-11-25).**
 
-> **NOTA (2026-11-20, IMPL-AMIL-01):** A **consulta de guias** da AMIL está
-> implementada em [op1_consulta_guias.md](op1_consulta_guias.md)
-> (`Local_worker/Worker/9-amil/op/op1_consulta_guias.py`, rotina canônica
-> `op1_consulta`). Este documento permanece placeholder para a operação
-> específica do título abaixo.
+## 1. Fluxo de Requisições por Guia
 
-**Objetivo:** Transmissão final do lote ou arquivo XML TISS para a operadora Amil.
+1. **Detalhe SADT atual:**
+   `GET /sisamil-guias-medicas/api/credenciados/{cod_prestador}/guias-medicas/{codigoGuia}/sadt`
+2. **Tabela e descrição do código de faturamento:**
+   `GET /sisamil-credenciado/api/pesquisa/itens-procedimentos-medicos?codigoOuNome={cod_fat}&somenteProcedimentoMedico=false&pesquisaGuiaMedica=true`
+   *(retorna `tabela.codigo`, `nome` e `indicadorDeObrigatoriedadeEquipeExecutante`)*
+3. **Cálculo automático do valor:**
+   `POST /credenciadomedico/contas-automaticas/valor-item-medico`
+   Body: `{"numeroPedido": guia, "itemMedico": cod_fat, "cnes": cnes, "profissionais": []}` → `{"valorItemMedico": float}`
+4. **Gravação da digitação:**
+   `PUT /credenciadomedico/contas-automaticas/guias/sadt/{codigoGuia}`
+   → `200/201` `{"id": "...", "mensagem": "Guia alterada com sucesso.", "avisos": []}`
 
-## 1. Upload do Arquivo (Se XML TISS)
-- *A ser desenvolvido*
-- Envio do arquivo gerado para o validador TISS do portal Amil.
+## 2. Retorno e Sincronização
 
-## 2. Impressão de Capa
-- *A ser desenvolvido*
-- Confirmação do recebimento, leitura do comprovante (Capa de Lote).
-
-## 3. Desfecho
-- *A ser desenvolvido*
-- Atualizar status no banco de dados para "Faturado".
+- `op6_enviar_digitacao` devolve `itens_sucesso` (`id`, `detalhe_id`, `valor`) e `itens_erro`.
+- `consumir_envio_digitacao_amil` atualiza `public.faturamento_lotes`: `situacao_portal = 'DIGITADO'`, `status_conferencia = 'A'`, `StatusConferencia = 67` e `ValorProcedimento = valor`.

@@ -936,7 +936,7 @@ def run_dispatcher(server_urls_str=None, stagger=15, log_queue=None, cmd_queue=N
                     continue
                 try:
                     port = int(url.split(":")[-1])
-                    is_active = active_workers.get(port, False) if active_workers else True
+                    is_active = active_workers.get(port, False) if active_workers is not None else True
                 except:
                     is_active = True
                 if is_active:

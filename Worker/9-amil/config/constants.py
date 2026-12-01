@@ -26,6 +26,24 @@ PAGE_LIMIT = 10
 MAX_PAGINAS = 500
 MAX_GUIAS_DETALHE = 2000
 
+# ── OP2: Elegibilidade (contrato confirmado por HAR 2026-11-25) ──
+API_ELEGIBILIDADE = "https://credenciado.amil.com.br/credenciadomedico/elegibilidade"
+ACCEPT_ELEGIBILIDADE = "application/vnd.amil.credenciado.medico.elegibilidade.v1+json"
+
+# ── OP5: Importar Faturamento / Contas Automáticas (HAR 2026-11-25) ──
+CONTAS_MEDICAS_URL = "https://credenciado.amil.com.br/contas-medicas"
+API_CONTAS_GUIAS = "https://credenciado.amil.com.br/credenciadomedico/contas-automaticas/guias"
+API_GUIAS_MEDICAS = "https://credenciado.amil.com.br/sisamil-guias-medicas/api/credenciados"
+ACCEPT_CONTAS_AUTOMATICAS = "application/vnd.amil.credenciado.medico.contas.automaticas.v1+json"
+CONTAS_PAGE_LIMIT = 100
+KEY_MSG_404_CONTAS_VAZIO = "contas.automaticas.nao.encontrada"
+
+# ── OP6: Enviar Digitação Faturamento (HAR envio_fat_tem.har 2026-11-25) ──
+API_PESQUISA_ITENS_MEDICOS = "https://credenciado.amil.com.br/sisamil-credenciado/api/pesquisa/itens-procedimentos-medicos"
+API_VALOR_ITEM_MEDICO = "https://credenciado.amil.com.br/credenciadomedico/contas-automaticas/valor-item-medico"
+API_GUIA_SADT_PUT = "https://credenciado.amil.com.br/credenciadomedico/contas-automaticas/guias/sadt"
+ACCEPT_JSON_PADRAO = "application/json, text/plain, */*"
+
 # ── Headers de sessão (decisão D4: lidos do storage em runtime, nunca persistidos) ──
 # authorization: Bearer <accessToken> (payload do x-session JWT)
 # x-session: <JWT> (payload contém accessToken/refreshToken)

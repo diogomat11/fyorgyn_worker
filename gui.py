@@ -818,7 +818,7 @@ class SystemManagerApp:
             for proc in psutil.process_iter(['pid', 'name']):
                 try:
                     # Windows specific optimization: check name first
-                    if 'python' not in proc.info['name']: continue
+                    if 'python' not in (proc.info['name'] or '').lower(): continue
                     
                     for conn in proc.net_connections(kind='inet'):
                         if conn.laddr.port == port:
@@ -903,11 +903,13 @@ class SystemManagerApp:
         self.processes = remaining_procs
 
         # 2. Kill by Port (Fallback Security)
-        # Kill ALL potential workers (0-3) regardless of slider
-        for i in range(4):
-             self.kill_process_by_port(9000 + i)
-             # Set cooldown to prevent immediate restart
-             self.auto_start_cooldown[8000 + i] = time.time()
+        # Kill ALL potential workers regardless of slider (at least 0-4)
+        num_w_kill = max(self.var_num_servers.get(), 5)
+        for i in range(num_w_kill):
+            port_num = 9000 + i
+            self.kill_process_by_port(port_num)
+            # Set cooldown to prevent immediate restart
+            self.auto_start_cooldown[port_num] = time.time()
         
         # Cleanup chromedrivers AND chrome processes
         def kill_browsers():

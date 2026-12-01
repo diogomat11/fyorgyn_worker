@@ -380,6 +380,17 @@ class AmilScraper(BaseScraper):
             "1": "op1_consulta_guias",
             "op1_consulta": "op1_consulta_guias",
             "op1_consulta_guias": "op1_consulta_guias",
+            "2": "op2_elegibilidade",
+            "op2_elegibilidade": "op2_elegibilidade",
+            "elegibilidade": "op2_elegibilidade",
+            "5": "op5_importar_faturamento",
+            "op5": "op5_importar_faturamento",
+            "op5_faturamento": "op5_importar_faturamento",
+            "op5_importar_faturamento": "op5_importar_faturamento",
+            "6": "op6_enviar_digitacao",
+            "op6": "op6_enviar_digitacao",
+            "op6_enviar_digitacao": "op6_enviar_digitacao",
+            "op6_envio_faturamento": "op6_enviar_digitacao",
         }
 
         op_name = op_map.get(str(rotina))
