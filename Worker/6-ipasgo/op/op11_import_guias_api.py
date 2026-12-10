@@ -15,6 +15,8 @@ if _mod_root not in sys.path:
 
 from core.webplan_client import WebPlanClient
 from core.historico_observacoes import normalizar_historico
+from core.anexos_guia import normalizar_anexos_guia
+from infra.supabase_store import upload_anexo_storage
 from config.constants import (
     X_LOCALIZAR_NOTY_CONTAINER,
     X_LOCALIZAR_NOTY_FECHAR,
@@ -383,9 +385,10 @@ def run(scraper, job_data):
 
     if guias_pendentes:
         scraper.log(
-            f"OP11 - Buscando histórico de observações de {len(guias_pendentes)} guia(s) não autorizada(s)...",
+            f"OP11 - Buscando histórico de observações e anexos de {len(guias_pendentes)} guia(s) não autorizada(s)...",
             job_id=job_id
         )
+        anexos_por_guia = {}
         for (guia_num, guia_prest) in guias_pendentes:
             if not guia_prest:
                 continue  # endpoint exige NumeroGuiaPrestador
@@ -401,6 +404,36 @@ def run(scraper, job_data):
                     f"OP11 - Falha ao buscar histórico da guia {guia_num} (segue sem histórico): {hist_err}",
                     level="WARN", job_id=job_id
                 )
+
+            try:
+                files_raw = client.get_all_files(guia_num, guia_prest)
+                anexos_norm = normalizar_anexos_guia(files_raw)
+                for anx in anexos_norm:
+                    nome_anx = anx.get("nome")
+                    if not nome_anx:
+                        continue
+                    try:
+                        pdf_bytes = client.download_file_guia(nome_anx)
+                        if pdf_bytes:
+                            ctype = "application/pdf" if nome_anx.lower().endswith(".pdf") else "application/octet-stream"
+                            s_key = upload_anexo_storage(guia_num, nome_anx, pdf_bytes, content_type=ctype)
+                            if s_key:
+                                anx["storage_key"] = s_key
+                    except Exception as dl_err:
+                        scraper.log(
+                            f"OP11 - Falha ao baixar/armazenar anexo '{nome_anx}' da guia {guia_num}: {dl_err}",
+                            level="WARN", job_id=job_id
+                        )
+                anexos_por_guia[(guia_num, guia_prest)] = anexos_norm
+                scraper.log(
+                    f"OP11 - Anexos guia {guia_num}: {len(anexos_norm)} anexo(s) ativo(s)",
+                    job_id=job_id
+                )
+            except Exception as anexo_err:
+                scraper.log(
+                    f"OP11 - Falha ao buscar anexos da guia {guia_num} (segue sem anexos): {anexo_err}",
+                    level="WARN", job_id=job_id
+                )
             time.sleep(0.3)  # respiro entre consultas por guia
 
         for g in todas_guias_extraidas:
@@ -410,5 +443,7 @@ def run(scraper, job_data):
             historico = guias_pendentes.get(chave)
             if historico:
                 g["historico_observacoes"] = historico
+            if chave in anexos_por_guia:
+                g["anexos_guia"] = anexos_por_guia[chave]
     
     return todas_guias_extraidas

@@ -44,16 +44,24 @@ def _load_op11_module():
 
 
 def bootstrap_recurso_glosa_context(driver, scraper, job_id):
-    """Navega ao módulo RecursoGlosa e fecha notificações do FacPlan."""
-    driver.get(RECURSO_GLOSA_URL)
-    for _ in range(10):
-        try:
-            if driver.execute_script("return document.readyState;") == "complete":
-                break
-        except Exception:
-            pass
-        time.sleep(1)
-    time.sleep(2)  # notificações assíncronas renderizarem
+    """Navega ao módulo RecursoGlosa, garante sessão autenticada e fecha notificações do FacPlan."""
+    def _nav_and_wait():
+        driver.get(RECURSO_GLOSA_URL)
+        for _ in range(10):
+            try:
+                if driver.execute_script("return document.readyState;") == "complete":
+                    break
+            except Exception:
+                pass
+            time.sleep(1)
+        time.sleep(2)  # notificações assíncronas renderizarem
+
+    _nav_and_wait()
+    curr = (getattr(driver, "current_url", "") or "").lower()
+    if any(k in curr for k in ("login", "logon", "account")) or "recursoglosa" not in curr:
+        scraper.log("RecursoGlosa - Sessão expirada detectada no bootstrap; refazendo login (OP0)...", job_id=job_id)
+        scraper.login()
+        _nav_and_wait()
 
     op11 = _load_op11_module()
     for attempt in range(5):
@@ -152,7 +160,25 @@ def run(scraper, job_data):
     op11 = _load_op11_module()
 
     # 2. Carregar a capa: valida o acesso ao lote e lê o total de páginas
-    capa_json = client.get_recurso_glosa_capa(protocolo)
+    try:
+        capa_json = client.get_recurso_glosa_capa(protocolo)
+    except Exception as exc:
+        err_low = str(exc).lower()
+        if "401" in err_low or "sessão rejeitada" in err_low or "sessao rejeitada" in err_low:
+            scraper.log("OP10 - Sessão rejeitada (401); refazendo login e repetindo Carregar...", level="WARN", job_id=job_id)
+            scraper.login()
+            bootstrap_recurso_glosa_context(driver, scraper, job_id)
+            client = WebPlanClient(driver, referer_url=RECURSO_GLOSA_URL)
+            try:
+                capa_json = client.get_recurso_glosa_capa(protocolo)
+            except Exception:
+                try:
+                    driver.get("about:blank")
+                except Exception:
+                    pass
+                raise
+        else:
+            raise
     numero_paginas = _extrair_numero_paginas(capa_json)
     if numero_paginas is None:
         raise ValueError(

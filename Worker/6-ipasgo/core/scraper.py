@@ -280,6 +280,8 @@ class IpasgoScraper(BaseScraper):
             "op20_validar_codigo_beneficiario": "op20_validar_codigo_beneficiario",
             "21": "op21_anexar_recurso_glosa",
             "op21_anexar_recurso_glosa": "op21_anexar_recurso_glosa",
+            "22": "op22_gerenciar_anexo_guia",
+            "op22_gerenciar_anexo_guia": "op22_gerenciar_anexo_guia",
             "13_poll": "op13_poll_lote",
             "Execução": "op4_confirma_guia",
             "execucao": "op4_confirma_guia",
@@ -326,14 +328,23 @@ class IpasgoScraper(BaseScraper):
                 # reprocessar 1 anexo re-abortava na hora sem nem tocar no portal.
                 # Falha soft (401/500) isolada também não aborta — o retry do
                 # dispatcher recupera; só bloqueio hard ou exaustão (attempts>=3).
+                # Guia fora do prazo (PermanentError/prazo expirado) é PERMANENTE
+                # e específica dela: não é evidência contra o protocolo — as
+                # demais guias seguem normalmente.
                 def _falha_real(j_row):
                     if j_row.status != "error":
                         return False
                     m = (j_row.error_message or "").lower()
-                    return not (
+                    if (
                         m.startswith("abortado em cascata")
                         or m.startswith("abortado -")
                         or "não foi tentado" in m
+                    ):
+                        return False
+                    return not (
+                        "permanenterror" in m
+                        or "prazo de faturamento expirado" in m
+                        or "prazo expirado" in m
                     )
                 def _hard(m):
                     low = (m or "").lower()

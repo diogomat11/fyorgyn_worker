@@ -5,9 +5,56 @@ import requests
 def _env():
     return {
         "url": os.getenv("SUPABASE_URL", "").rstrip("/"),
-        "key": os.getenv("SUPABASE_SERVICE_KEY", ""),
+        "key": os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_KEY", ""),
         "schema": os.getenv("SUPABASE_SCHEMA", "public"),
     }
+
+
+def upload_anexo_storage(guia, nome, data_bytes, content_type="application/pdf", logger=None):
+    """
+    Salva um anexo de guia do IPASGO no bucket 'anexos' do Supabase Storage
+    (chave determinística: ipasgo_guias/{guia}/{nome}, upsert=true) com fallback
+    para backend/uploads/anexos/ em dev local.
+    Retorna a `storage_key` ou None em caso de erro.
+    """
+    import re
+    safe_guia = re.sub(r"[^0-9A-Za-z_-]", "_", str(guia or "").strip()) or "sem_guia"
+    safe_nome = re.sub(r'[\\/*?:"<>|]', "_", str(nome or "anexo.pdf").strip()).replace(" ", "")
+    storage_key = f"ipasgo_guias/{safe_guia}/{safe_nome}"
+
+    env = _env()
+    use_storage = os.getenv("USE_SUPABASE_STORAGE", "").strip().lower() in ("1", "true", "yes", "on")
+    if use_storage and env["url"] and env["key"]:
+        url = f"{env['url']}/storage/v1/object/anexos/{storage_key}"
+        headers = {
+            "Authorization": f"Bearer {env['key']}",
+            "Content-Type": content_type or "application/pdf",
+            "x-upsert": "true",
+        }
+        try:
+            r = requests.post(url, headers=headers, data=data_bytes, timeout=60)
+            if r.status_code < 300:
+                return storage_key
+            if logger:
+                logger.warning(f"Storage upload falhou ({r.status_code}): {r.text[:150]}")
+        except Exception as e:
+            if logger:
+                logger.warning(f"Erro ao enviar anexo ao Supabase Storage: {e}")
+
+    # Fallback local em backend/uploads/anexos/
+    try:
+        repo_root = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "..", "..", "..")
+        )
+        local_path = os.path.join(repo_root, "backend", "uploads", "anexos", *storage_key.split("/"))
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        with open(local_path, "wb") as f:
+            f.write(data_bytes)
+        return storage_key
+    except Exception as e:
+        if logger:
+            logger.warning(f"Erro no fallback local de anexo: {e}")
+        return None
 
 def save_rows(rows, logger):
     env = _env()

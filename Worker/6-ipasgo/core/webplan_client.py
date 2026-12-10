@@ -456,6 +456,175 @@ class WebPlanClient:
                     raise e
                 time.sleep(3)
 
+    # ── Anexos da guia no regulador (OP11 leitura / OP22 excluir & anexar) ──
+
+    def get_all_files(self, numero_guia_operadora, numero_guia_prestador):
+        """
+        OP11/OP22 - GET /File/GetAllFiles?numeroGuiaOperadora=...&numeroGuiaPrestador=...
+
+        Retorna a lista de anexos da guia no regulador (campo `Data` do JSON).
+        """
+        url = "https://novowebplanipasgo.facilinformatica.com.br/File/GetAllFiles"
+        params = {
+            "numeroGuiaOperadora": str(numero_guia_operadora),
+            "numeroGuiaPrestador": str(numero_guia_prestador),
+        }
+
+        for attempt in range(3):
+            try:
+                resp = self.session.get(
+                    url, params=params, headers=self._localizar_headers(), timeout=60
+                )
+                if 'text/html' in resp.headers.get('Content-Type', ''):
+                    if attempt < 2:
+                        self.refresh_session()
+                        time.sleep(2)
+                        continue
+                    raise ValueError(
+                        f"Sessão Rejeitada no GetAllFiles (Retornou HTML). "
+                        f"Status: {resp.status_code}. URL: {resp.url}"
+                    )
+                resp.raise_for_status()
+                data = resp.json()
+                if isinstance(data, str):
+                    data = json.loads(data)
+                if isinstance(data, dict) and data.get("HasError", False):
+                    raise ValueError(f"API Error GetAllFiles: {data.get('Message') or data.get('ErrorMessage')}")
+                if isinstance(data, dict):
+                    items = data.get("Data")
+                    return items if isinstance(items, list) else []
+                return data if isinstance(data, list) else []
+            except Exception as e:
+                logging.error(f"Erro no GetAllFiles (guia {numero_guia_operadora}): {e}")
+                if attempt == 2:
+                    raise e
+                time.sleep(2)
+
+    def post_delete_file(self, file_id):
+        """
+        OP22 - POST /File/Delete (application/x-www-form-urlencoded)
+
+        Remove um anexo da guia no regulador passando `id=<Nome do arquivo>`.
+        """
+        url = "https://novowebplanipasgo.facilinformatica.com.br/File/Delete"
+        headers = self._localizar_headers()
+        headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+
+        payload = {"id": str(file_id)}
+
+        for attempt in range(3):
+            try:
+                resp = self.session.post(url, headers=headers, data=payload, timeout=60)
+                if 'text/html' in resp.headers.get('Content-Type', ''):
+                    if attempt < 2:
+                        self.refresh_session()
+                        time.sleep(2)
+                        continue
+                    raise ValueError(
+                        f"Sessão Rejeitada no File/Delete (Retornou HTML). "
+                        f"Status: {resp.status_code}. URL: {resp.url}"
+                    )
+                resp.raise_for_status()
+                data = resp.json()
+                if isinstance(data, str):
+                    data = json.loads(data)
+                if isinstance(data, dict) and data.get("HasError", False):
+                    raise ValueError(f"API Error File/Delete: {data.get('Message') or data.get('ErrorMessage')}")
+                return data
+            except Exception as e:
+                logging.error(f"Erro no File/Delete (id {file_id}): {e}")
+                if attempt == 2:
+                    raise e
+                time.sleep(2)
+
+    def post_upload_file_guia(self, file_id, cod_tipo_anexo, bytes_arquivo):
+        """
+        OP22 - POST /Upload/Send (multipart/form-data)
+
+        Envia um anexo para a guia no regulador:
+          - Slice: binário (filename="blob", application/octet-stream)
+          - codTipoAnexo: ID do tipo (1=PEDIDO MEDICO, 33=RELATÓRIO CLÍNICO, 72=JUSTIFICATIVA CLINICA)
+          - id: "{NumeroGuiaOperadora}-{NumeroGuiaPrestador}-{nome_arquivo}"
+        """
+        from io import BytesIO
+
+        url = "https://novowebplanipasgo.facilinformatica.com.br/Upload/Send"
+        headers = {
+            "X-Requested-With": "XMLHttpRequest",
+            "Accept": "*/*",
+            "Referer": "https://novowebplanipasgo.facilinformatica.com.br/GuiasTISS/LocalizarProcedimentos",
+        }
+        data_fields = {
+            "codTipoAnexo": str(cod_tipo_anexo),
+            "id": str(file_id),
+        }
+
+        for attempt in range(2):
+            try:
+                resp = self.session.post(
+                    url,
+                    headers=headers,
+                    data=data_fields,
+                    files={"Slice": ("blob", BytesIO(bytes_arquivo), "application/octet-stream")},
+                    timeout=120,
+                )
+                if 'text/html' in resp.headers.get('Content-Type', ''):
+                    if attempt == 0:
+                        self.refresh_session()
+                        time.sleep(2)
+                        continue
+                    raise ValueError(
+                        f"Sessão Rejeitada no Upload/Send (Retornou HTML). "
+                        f"Status: {resp.status_code}. URL: {resp.url}"
+                    )
+                resp.raise_for_status()
+                data = resp.json()
+                if isinstance(data, str):
+                    data = json.loads(data)
+                if isinstance(data, dict) and data.get("HasError", False):
+                    raise ValueError(f"API Error Upload/Send: {data.get('Message') or data.get('ErrorMessage')}")
+                return data
+            except Exception as e:
+                logging.error(f"Erro no Upload/Send (id {file_id}): {e}")
+                if attempt == 1:
+                    raise e
+                time.sleep(2)
+
+    def download_file_guia(self, nome_arquivo):
+        """
+        GET /Download/File/<Nome com '!' no lugar do '.' da extensão>
+
+        Retorna os bytes do arquivo no portal IPASGO.
+        """
+        from core.anexos_guia import montar_url_download_anexo
+
+        url = montar_url_download_anexo(nome_arquivo)
+        if not url:
+            raise ValueError("Nome do arquivo não informado para download.")
+
+        for attempt in range(2):
+            try:
+                resp = self.session.get(
+                    url,
+                    headers={"Referer": "https://novowebplanipasgo.facilinformatica.com.br/GuiasTISS/LocalizarProcedimentos"},
+                    timeout=60,
+                )
+                if 'text/html' in resp.headers.get('Content-Type', ''):
+                    if attempt == 0:
+                        self.refresh_session()
+                        time.sleep(2)
+                        continue
+                    raise ValueError(
+                        f"Sessão Rejeitada no Download/File (Retornou HTML). Status: {resp.status_code}."
+                    )
+                resp.raise_for_status()
+                return resp.content
+            except Exception as e:
+                logging.error(f"Erro no Download/File ({nome_arquivo}): {e}")
+                if attempt == 1:
+                    raise e
+                time.sleep(2)
+
     # ── Recurso de Glosa (OP10 importação / OP16 envio de justificativas) ──
 
     def _recurso_glosa_headers(self):
@@ -492,7 +661,8 @@ class WebPlanClient:
                 if isinstance(data, str):
                     data = json.loads(data)
                 if isinstance(data, dict) and data.get("HasError", False):
-                    raise ValueError(f"API Error RecursoGlosa: {data.get('ErrorMessage')}")
+                    msg = data.get("Message") or data.get("ErrorMessage") or str(data)
+                    raise ValueError(f"API Error RecursoGlosa: {msg}")
                 return data
             except Exception as e:
                 logging.error(f"Erro no RecursoGlosa ({url}: {e}")
