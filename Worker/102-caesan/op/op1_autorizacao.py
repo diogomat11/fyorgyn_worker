@@ -1674,36 +1674,66 @@ def _executar_fluxo_form(scraper, driver, job_data, job_id, carteira, codigo, qu
 
     xhr_sucesso = False
     xhr_numero = None
+    xhr_erro_msg = None
     try:
         xhrs = driver.execute_script("return window.__xhrLog || [];")
         for x in xhrs:
             resp = str(x.get("resp") or "")
-            req_limpo = _resumir_req_bios(str(x.get("req") or ""))
+            req_raw = str(x.get("req") or "")
+            req_limpo = _resumir_req_bios(req_raw)
             scraper.log(
                 f"[OP1] XHR pós-Gravar: status={x.get('status')} url={x.get('url')} "
                 f"req={req_limpo[:4000]} resp={resp[:4000]}",
                 job_id=job_id,
             )
-            if "wsbios" in str(x.get("url") or "") and '"codstatus":200' in resp:
+            if "wsbios" not in str(x.get("url") or ""):
+                continue
+
+            # Só considerar como confirmação da gravação o XHR do coddao 483 (gravarGuia)
+            is_coddao_483 = False
+            try:
+                req_json = json.loads(req_raw) if req_raw else {}
+                if isinstance(req_json, dict) and str(req_json.get("coddao") or "") == "483":
+                    is_coddao_483 = True
+            except Exception:
+                if '"coddao":483' in req_raw or '"coddao": 483' in req_raw:
+                    is_coddao_483 = True
+
+            if not is_coddao_483:
+                continue
+
+            try:
+                resp_json = json.loads(resp)
+            except Exception:
+                resp_json = None
+
+            if isinstance(resp_json, dict):
+                cod_status = resp_json.get("codstatus")
+                cont_resp = resp_json.get("conteudo")
+                cont_str = json.dumps(cont_resp, ensure_ascii=False) if cont_resp is not None else ""
+                cont_lower = cont_str.lower()
+                if cod_status == 200 and not any(
+                    err_kw in cont_lower for err_kw in ("não foi possível", "nao foi possivel", "erro", "inválid", "invalid")
+                ):
+                    xhr_sucesso = True
+                    cod_resp = resp_json.get("codigo")
+                    if isinstance(cod_resp, int) and cod_resp >= 10000:
+                        xhr_numero = str(cod_resp)
+                    elif cont_resp:
+                        m_c = re.search(RESULT_NUMERO_REGEX, cont_str)
+                        if m_c and m_c.group(1) != carteira:
+                            xhr_numero = m_c.group(1)
+                    if not xhr_numero:
+                        m = re.search(RESULT_NUMERO_REGEX, resp)
+                        if m and m.group(1) != carteira:
+                            xhr_numero = m.group(1)
+                else:
+                    xhr_erro_msg = f"codstatus={cod_status} conteudo={cont_str[:300]}"
+            elif '"codstatus":200' in resp and "não foi possível" not in resp.lower():
                 xhr_sucesso = True
-                # Tenta extrair nº do JSON da resposta (conteudo ou codigo > 1000)
-                try:
-                    resp_json = json.loads(resp)
-                    if isinstance(resp_json, dict):
-                        cod_resp = resp_json.get("codigo")
-                        cont_resp = resp_json.get("conteudo")
-                        if isinstance(cod_resp, int) and cod_resp >= 10000:
-                            xhr_numero = str(cod_resp)
-                        elif cont_resp:
-                            m_c = re.search(RESULT_NUMERO_REGEX, json.dumps(cont_resp, ensure_ascii=False))
-                            if m_c and m_c.group(1) != carteira:
-                                xhr_numero = m_c.group(1)
-                except Exception:
-                    pass
-                if not xhr_numero:
-                    m = re.search(RESULT_NUMERO_REGEX, resp)
-                    if m and m.group(1) != carteira:
-                        xhr_numero = m.group(1)
+                m = re.search(RESULT_NUMERO_REGEX, resp)
+                if m and m.group(1) != carteira:
+                    xhr_numero = m.group(1)
         if not xhrs:
             scraper.log("[OP1] Nenhum XHR capturado pós-Gravar (gravarGuia não fez requisição?)", level="WARN", job_id=job_id)
     except Exception as e:
@@ -1746,13 +1776,19 @@ def _executar_fluxo_form(scraper, driver, job_data, job_id, carteira, codigo, qu
         except Exception:
             return False
     try:
-        msg_falha = WebDriverWait(driver, 3).until(_falha_visivel)
+        msg_falha = WebDriverWait(driver, 5 if not xhr_sucesso else 3).until(_falha_visivel)
         _evidencia_falha(driver, scraper, job_id, f"portal recusou o Gravar: {str(msg_falha)[:200]}")
         raise ValueError(f"PermanentError: portal recusou o Gravar — {str(msg_falha)[:300]}")
     except ValueError:
         raise
     except Exception:
         pass
+
+    if isinstance(scope_pos.get("alerta"), dict):
+        alerta_msg_str = json.dumps(scope_pos["alerta"], ensure_ascii=False).lower()
+        if any(kw in alerta_msg_str for kw in ("não foi possível", "nao foi possivel", "verifique os dados")):
+            _evidencia_falha(driver, scraper, job_id, f"scope.alerta indica falha: {alerta_msg_str[:200]}")
+            raise ValueError(f"PermanentError: portal recusou o Gravar (scope.alerta) — {alerta_msg_str[:300]}")
 
     numero_solicitacao = xhr_numero or _capturar_numero_solicitacao(driver, scraper, job_id)
 
@@ -1775,12 +1811,14 @@ def _executar_fluxo_form(scraper, driver, job_data, job_id, carteira, codigo, qu
         except Exception:
             pass
 
-    if form_limpo_pos_clique and not numero_solicitacao and not xhr_sucesso:
-        _evidencia_falha(driver, scraper, job_id, "form limpo pós-clique sem nº de guia nem sucesso do BIOS")
-        raise ValueError(
-            "PermanentError: o formulário foi limpo após o clique no Gravar e não houve "
-            "confirmação do BIOS nem nº de guia — nenhuma guia foi gerada"
+    if not numero_solicitacao and not xhr_sucesso:
+        motivo_sem_guia = xhr_erro_msg or (
+            "formulário limpo após Gravar sem confirmação do BIOS nem nº de guia"
+            if form_limpo_pos_clique
+            else "sem confirmação do BIOS (coddao 483) nem nº de guia após Gravar"
         )
+        _evidencia_falha(driver, scraper, job_id, motivo_sem_guia)
+        raise ValueError(f"PermanentError: {motivo_sem_guia} — nenhuma guia foi gerada")
 
     status = "submetido" if not numero_solicitacao else "pendente"
     resultado = {

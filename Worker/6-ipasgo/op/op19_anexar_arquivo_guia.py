@@ -35,6 +35,8 @@ importlib.reload(_anexos)
 from op._anexos_common import (
     MAX_ANEXO_BYTES,
     EXTENSOES_PERMITIDAS,
+    FORA_PRAZO_MARKER,
+    e_permanente_anexo as _e_permanente_anexo,
     is_falha_portal as _is_falha_portal,
     is_bloqueio_hard as _is_bloqueio_hard,
     is_sessao_rejeitada as _is_sessao_rejeitada,
@@ -120,6 +122,21 @@ def run(scraper, job_data):
         )
     except Exception as exc:
         err_str = str(exc)
+        # Guia fora do prazo: o portal recusa qualquer ação — anexo nunca terá
+        # sucesso. Prefixo PermanentError faz o dispatcher gravar attempts=3 e
+        # excluir o job do retry_failed_jobs (mecanismo já usado p/ credenciais);
+        # NÃO aborta a fila (demais guias do protocolo seguem normalmente).
+        if FORA_PRAZO_MARKER in err_str.lower():
+            scraper.log(
+                f"OP19 - Guia {numero_guia} com {FORA_PRAZO_MARKER} — anexo recusado "
+                "permanentemente pelo portal; job não será re-tentado.",
+                level="WARN", job_id=job_id,
+            )
+            raise RuntimeError(
+                f"PermanentError: Guia {numero_guia} com {FORA_PRAZO_MARKER} no portal — "
+                "nenhuma ação é permitida (anexo não será aceito). "
+                f"Detalhe do portal: {err_str[:250]}"
+            )
         # Sessão rejeitada/portal instável: a sessão Selenium provavelmente morreu
         # e o 1º attempt do próximo job reutiliza o driver sem re-logar se a URL
         # ainda "parece IPASGO" (o scraper só re-loga no retry). Invalida a

@@ -15,12 +15,25 @@ from datetime import datetime, timezone
 MAX_ANEXO_BYTES = 5 * 1024 * 1024
 EXTENSOES_PERMITIDAS = (".pdf",)
 
+# Guia com prazo de faturamento expirado: o portal recusa QUALQUER ação
+# ("Nenhuma ação é permitida") — anexo nunca terá sucesso. Erro PERMANENTE:
+# não conta para circuit breaker, não aborta a fila, não é re-tentado.
+FORA_PRAZO_MARKER = "prazo de faturamento expirado"
+_PERMANENT_MARKERS_ANEXO = ("permanenterror", FORA_PRAZO_MARKER, "prazo expirado")
+
 _RE_FALHA_PORTAL = re.compile(r"\b(401|403|429|500|502|503)\b")
 _KEYWORDS_FALHA_PORTAL = (
     "bloqueio", "bloqueado", "sessão rejeitada", "sessao rejeitada",
     "timeout", "rate limit", "too many requests", "limite de requisições",
     "portal indisponível",
 )
+
+
+def e_permanente_anexo(msg: str) -> bool:
+    """Erro que nenhum retry resolve (guia fora do prazo / PermanentError):
+    fica em erro sem re-tentativa e SEM abortar a fila do protocolo."""
+    low = str(msg or "").lower()
+    return any(k in low for k in _PERMANENT_MARKERS_ANEXO)
 
 
 def is_falha_portal(err_str: str) -> bool:
@@ -173,6 +186,11 @@ def checar_circuit_breaker(db, protocolo: str, rotinas, current_job_id=None) -> 
             if j.status == "error":
                 msg = str(j.error_message or "")
                 if e_cascata(msg):
+                    continue
+                # Guia fora do prazo é PERMANENTE e específica dela: retry não
+                # resolve e abortar a fila por causa dela travaria os anexos
+                # das demais guias válidas do protocolo.
+                if e_permanente_anexo(msg):
                     continue
                 if not msg.lower().startswith("abortado -"):
                     falhas += max(1, j.attempts or 1)

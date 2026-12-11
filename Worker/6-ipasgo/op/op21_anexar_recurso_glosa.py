@@ -97,9 +97,9 @@ def run(scraper, job_data):
     )
 
     try:
-        # 1. Bootstrap do contexto do módulo RecursoGlosa
+        # 1. Bootstrap do contexto do módulo RecursoGlosa (pula reload se já estiver na página)
         op10 = _load_op10_module()
-        op10.bootstrap_recurso_glosa_context(driver, scraper, job_id)
+        op10.bootstrap_recurso_glosa_context(driver, scraper, job_id, skip_if_in_recurso=True)
         _bump_updated_at(getattr(scraper, "db", None), job_id)
         client = WebPlanClient(driver, referer_url=op10.RECURSO_GLOSA_URL)
 

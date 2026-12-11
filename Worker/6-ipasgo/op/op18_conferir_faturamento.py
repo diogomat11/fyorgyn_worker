@@ -43,6 +43,19 @@ STATUS_PORTAL = {
 }
 
 
+class _ErroEtapa(Exception):
+    """Erro localizado em uma das etapas da OP18 ('conferencia' ou 'data').
+
+    Distingue o que o portal aplicou: em 'conferencia' o status NÃO foi
+    aplicado (o hub deve reverter o update otimista); em 'data' a conferência
+    foi aplicada e apenas a data foi recusada.
+    """
+    def __init__(self, etapa, causa):
+        super().__init__(str(causa))
+        self.etapa = etapa
+        self.causa = causa
+
+
 def _load_op17_module():
     """Carrega a OP17 para reusar o bootstrap do módulo ConferenciaFaturamento."""
     spec = importlib.util.spec_from_file_location(
@@ -51,6 +64,12 @@ def _load_op17_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _is_sessao_rejeitada(exc) -> bool:
+    """Detecta rejeição de sessão (401 / retorno HTML) para renovar login/contexto."""
+    msg = str(exc or "").lower()
+    return "sessão rejeitada" in msg or "sessao rejeitada" in msg or "401" in msg
 
 
 def _codigo_prestador_sem_dv(codigo):
@@ -114,22 +133,60 @@ def run(scraper, job_data):
     op17.bootstrap_conferencia_context(driver, scraper, job_id, protocolo)
     client = WebPlanClient(driver, referer_url=f"{op17.CONFERENCIA_BASE_URL}?protocolo={protocolo}")
 
+    def _renovar_sessao(motivo_item):
+        scraper.log(
+            f"OP18 - Sessão rejeitada no item {motivo_item}; renovando login/contexto...",
+            level="WARN", job_id=job_id,
+        )
+        scraper.login()
+        op17.bootstrap_conferencia_context(driver, scraper, job_id, protocolo)
+        client.refresh_session()
+
     itens_sucesso = []
     itens_erro = []
 
     for item in itens:
         try:
             # 1. Conferência do item
-            client.post_conferir_item(
-                item["idServico"], item["status_portal"], id_detalhe=item["idDetalhe"]
-            )
+            try:
+                client.post_conferir_item(
+                    item["idServico"], item["status_portal"], id_detalhe=item["idDetalhe"]
+                )
+            except Exception as e:
+                if _is_sessao_rejeitada(e):
+                    try:
+                        _renovar_sessao(item["idServico"])
+                        client.post_conferir_item(
+                            item["idServico"], item["status_portal"], id_detalhe=item["idDetalhe"]
+                        )
+                    except Exception as retry_e:
+                        raise _ErroEtapa("conferencia", retry_e)
+                else:
+                    # Etapa 'conferencia': o portal NÃO aplicou o status — o hub
+                    # precisa reverter o update otimista local (consumer OP18)
+                    raise _ErroEtapa("conferencia", e)
 
             # 2. Data de realização junto com a confirmação (quando informada)
             if item["data_br"] and codigo_prestador:
-                client.post_editar_data_realizacao(
-                    codigo_prestador, item["idServico"], item["data_br"],
-                    id_detalhe=item["idDetalhe"],
-                )
+                try:
+                    client.post_editar_data_realizacao(
+                        codigo_prestador, item["idServico"], item["data_br"],
+                        id_detalhe=item["idDetalhe"],
+                    )
+                except Exception as e:
+                    if _is_sessao_rejeitada(e):
+                        try:
+                            _renovar_sessao(item["idServico"])
+                            client.post_editar_data_realizacao(
+                                codigo_prestador, item["idServico"], item["data_br"],
+                                id_detalhe=item["idDetalhe"],
+                            )
+                        except Exception as retry_e:
+                            raise _ErroEtapa("data", retry_e)
+                    else:
+                        # Etapa 'data': a conferência foi APLICADA no portal; só a
+                        # data foi recusada (ex.: menor que a data de liberação)
+                        raise _ErroEtapa("data", e)
 
             itens_sucesso.append(item["idServico"])
             scraper.log(
@@ -138,6 +195,19 @@ def run(scraper, job_data):
                 + ").",
                 job_id=job_id,
             )
+        except _ErroEtapa as e:
+            erro_base = str(e.causa)[:300]
+            scraper.log(
+                f"OP18 - ERRO no item {item['idServico']} (etapa {e.etapa}): {erro_base}",
+                level="ERROR", job_id=job_id,
+            )
+            itens_erro.append({
+                "idServico": item["idServico"],
+                "status": item["status_portal"],
+                "dataRealizacao": item["data_br"],
+                "etapa": e.etapa,  # 'conferencia' (status não aplicado) | 'data' (status ok)
+                "erro": erro_base,
+            })
         except Exception as e:
             scraper.log(
                 f"OP18 - ERRO no item {item['idServico']}: {e}",

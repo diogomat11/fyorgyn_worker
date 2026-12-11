@@ -277,9 +277,32 @@ LOGIN_FAILURE_COOLDOWN_S = 15 * 60
 _breaker_last_log = {}
 
 
+def _or_cond_excluir_prazo():
+    """Condições NOT LIKE que excluem 'prazo de faturamento expirado' do breaker.
+
+    O PermanentError de guia fora do prazo é falha da GUIA (o login funciona):
+    deixá-lo armar o login-breaker congela todos os jobs do usuário por 15min
+    — e cada nova guia expirada que falha renova o freeze (lote 106616).
+    """
+    from sqlalchemy import not_ as _not, or_ as _or
+    return [
+        _not(_or(
+            Job.error_message.like("%prazo de faturamento expirado%"),
+            Job.error_message.like("%prazo expirado%"),
+        )),
+    ]
+
+
 def _login_breaker_aberto(db, job) -> bool:
     """True se o par (user_id, id_convenio) do job está em cooldown de falha
-    de login. Jobs retidos permanecem pending — nada é perdido."""
+    de login. Jobs retidos permanecem pending — nada é perdido.
+
+    NOTA: o matcher de PermanentError NÃO pode casar 'prazo de faturamento
+    expirado' (anexo/conferência de guia expirada, erro da GUIA, não da
+    credencial): o prefixo é o mesmo, mas o breaker reteria TODOS os jobs do
+    usuário por 15min a cada guia expirada que falha (lote 106616: 1 anexo
+    recusado congelou os 33 pendentes do protocolo).
+    """
     try:
         from sqlalchemy import func as _func, or_ as _or
         trip = db.query(_func.max(Job.updated_at)).filter(
@@ -290,6 +313,7 @@ def _login_breaker_aberto(db, job) -> bool:
                 Job.error_message.like("LOGIN_REJEITADO%"),
                 Job.error_message.like("%PermanentError:%"),
             ),
+            *_or_cond_excluir_prazo(),
         ).scalar()
         if trip is None:
             return False
@@ -441,11 +465,24 @@ def send_heartbeat(status_map, cmd_queue=None, active_workers=None):
             
             # Check if worker is actually reachable
             real_status = "offline"
+            reported_job_id = None
             try:
                 # Short timeout check
                 hr = requests.get(url, timeout=1)
                 if hr.status_code == 200:
-                    real_status = meta["status"] # Trust internal state if reachable
+                    try:
+                        hr_data = hr.json()
+                    except Exception:
+                        hr_data = {}
+                    if isinstance(hr_data, dict) and hr_data.get("busy"):
+                        real_status = "busy"
+                        reported_job_id = hr_data.get("current_job_id") or meta.get("last_job")
+                        meta["status"] = "busy"
+                        if reported_job_id:
+                            meta["last_job"] = reported_job_id
+                    else:
+                        real_status = meta["status"] # Trust internal state if reachable
+                        reported_job_id = meta.get("last_job") if real_status == "busy" else None
             except:
                 # Unreachable. Distinguish Crash vs Stop based on active_workers dict
                 is_expected = False
@@ -464,7 +501,7 @@ def send_heartbeat(status_map, cmd_queue=None, active_workers=None):
             payload = {
                 "hostname": worker_name,
                 "status": real_status,
-                "current_job_id": meta.get("last_job") if meta["status"] == "busy" else None,
+                "current_job_id": reported_job_id,
                 "meta": {"url": url, "type": "slot"}
             }
             
@@ -584,6 +621,7 @@ def run_dispatcher(server_urls_str=None, stagger=15, log_queue=None, cmd_queue=N
         # (heartbeat + chunks OP4 + _finalize_job_row). O job permanece
         # 'processing' e o slot é liberado por reconciliação no loop principal.
         worker_still_running = False
+        worker_busy_409 = False
         try:
             params_dict = params if isinstance(params, dict) else (_json.loads(params) if params else {})
             
@@ -639,6 +677,17 @@ def run_dispatcher(server_urls_str=None, stagger=15, log_queue=None, cmd_queue=N
                 # Cooldown do slot: evitar re-oferecer jobs ao mesmo worker a cada
                 # ciclo (loop de ~16s) enquanto ele processa algo longo.
                 status_map[url]["busy_cooldown_until"] = time.time() + 60
+                worker_busy_409 = True
+                try:
+                    hr = requests.get(url, timeout=1)
+                    if hr.status_code == 200:
+                        hr_data = hr.json()
+                        real_job_id = hr_data.get("current_job_id")
+                        if real_job_id:
+                            status_map[url]["last_job"] = real_job_id
+                            status_map[url]["awaiting_worker"] = real_job_id
+                except Exception:
+                    pass
                 return
 
             if data.get("status") == "success":
@@ -878,6 +927,9 @@ def run_dispatcher(server_urls_str=None, stagger=15, log_queue=None, cmd_queue=N
                 # Mantém o slot ocupado até a reconciliação confirmar o fim do job
                 status_map[url]["status"] = "busy"
                 status_map[url]["awaiting_worker"] = job_id
+            elif worker_busy_409:
+                # Worker respondeu 409 porque já está ocupado com outro job
+                status_map[url]["status"] = "busy"
             else:
                 status_map[url]["status"] = "idle"
                 # Limpar só depois de marcar idle: o heartbeat só envia current_job_id
@@ -916,6 +968,15 @@ def run_dispatcher(server_urls_str=None, stagger=15, log_queue=None, cmd_queue=N
                         updated = jb[1] if jb[1].tzinfo else jb[1].replace(tzinfo=timezone.utc)
                         stale = (datetime.now(timezone.utc) - updated) > timedelta(minutes=15)
                     if finished or stale:
+                        if not finished and stale:
+                            # Antes de presumir morto após 15min sem bump no banco,
+                            # confirmar com o worker HTTP se o job_lock ainda está ativo.
+                            try:
+                                hr = requests.get(url, timeout=2)
+                                if hr.status_code == 200 and hr.json().get("busy"):
+                                    continue
+                            except Exception:
+                                pass
                         if finished:
                             logger.info(f"[reconcile] Job {awaiting_job} finalizado ({jb[0] if jb else 'sumido'}); liberando slot {url}")
                         else:

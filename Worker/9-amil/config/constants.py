@@ -40,6 +40,7 @@ KEY_MSG_404_CONTAS_VAZIO = "contas.automaticas.nao.encontrada"
 
 # ── OP6: Enviar Digitação Faturamento (HAR envio_fat_tem.har 2026-11-25) ──
 API_PESQUISA_ITENS_MEDICOS = "https://credenciado.amil.com.br/sisamil-credenciado/api/pesquisa/itens-procedimentos-medicos"
+API_SOLICITANTES_BASE = "https://credenciado.amil.com.br/sisamil-credenciado/api/credenciados"
 API_VALOR_ITEM_MEDICO = "https://credenciado.amil.com.br/credenciadomedico/contas-automaticas/valor-item-medico"
 API_GUIA_SADT_PUT = "https://credenciado.amil.com.br/credenciadomedico/contas-automaticas/guias/sadt"
 ACCEPT_JSON_PADRAO = "application/json, text/plain, */*"

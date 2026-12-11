@@ -43,8 +43,16 @@ def _load_op11_module():
     return module
 
 
-def bootstrap_recurso_glosa_context(driver, scraper, job_id):
+def bootstrap_recurso_glosa_context(driver, scraper, job_id, skip_if_in_recurso=False):
     """Navega ao módulo RecursoGlosa, garante sessão autenticada e fecha notificações do FacPlan."""
+    if skip_if_in_recurso:
+        try:
+            cur_url = (driver.current_url or "").lower()
+            if "recursoglosa" in cur_url and not any(k in cur_url for k in ("login", "logon", "account")):
+                return
+        except Exception:
+            pass
+
     def _nav_and_wait():
         driver.get(RECURSO_GLOSA_URL)
         for _ in range(10):

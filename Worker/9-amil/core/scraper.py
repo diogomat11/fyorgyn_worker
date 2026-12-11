@@ -262,10 +262,10 @@ class AmilScraper(BaseScraper):
 
     def _sessao_invalida(self, job_id=None):
         """Detecta sessão inválida do SPA AMIL no driver atual:
-        URL caiu em /login OU o elemento login-usuario está visível.
-        Retorna True também quando não há driver (primeira execução).
+        fora do domínio AMIL (ex.: data:, / about:blank), em /login, sem tokens
+        no localStorage['acesso-info'], ou com elemento login-usuario visível.
 
-        Usa Selenium DIRETO (sem core.selenium_helpers): este método roda ANTES
+        Usa Selenium/JS DIRETO (sem core.selenium_helpers): este método roda ANTES
         da purga do execute_op e o pacote 'core' pode estar cacheado em
         sys.modules apontando para o de OUTRO integrador (cross-talk).
         """
@@ -273,8 +273,20 @@ class AmilScraper(BaseScraper):
             return True
         try:
             url = (self.driver.current_url or "").lower()
-            if "/login" in url:
+            if "credenciado.amil.com.br" not in url or "/login" in url:
                 return True
+            tem_tokens = self.driver.execute_script("""
+                try {
+                    var raw = window.localStorage.getItem('acesso-info');
+                    if (!raw) return false;
+                    var info = JSON.parse(raw);
+                    return !!(info && info.sessionToken && info.tokenInfo && info.tokenInfo.accessToken);
+                } catch (e) {
+                    return false;
+                }
+            """)
+            if tem_tokens:
+                return False
             from selenium.webdriver.common.by import By
             from selenium.webdriver.support.ui import WebDriverWait
             from selenium.webdriver.support import expected_conditions as EC
@@ -284,7 +296,7 @@ class AmilScraper(BaseScraper):
             self.log("Elemento de login visível fora de /login — sessão inválida", level="WARN", job_id=job_id)
             return True
         except Exception:
-            return False
+            return True
 
     # ── Classificação de erros (imune à purga de sys.modules) ──
 

@@ -183,6 +183,38 @@ def fetch_em_lote(
     return mapa
 
 
+def _formatar_detalhe_erro_http(body, limite: int = 400) -> str:
+    """Extrai mensagem legível do corpo de erro da API AMIL para log e diagnóstico."""
+    if body is None:
+        return "sem corpo na resposta"
+    raw = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else str(body)
+    raw = raw.strip()
+    if not raw:
+        return "corpo vazio"
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            partes = []
+            for chave in ("mensagem", "message", "erro", "error", "detail", "title", "codigo"):
+                val = parsed.get(chave)
+                if val not in (None, "", [], {}):
+                    partes.append(f"{chave}={val}")
+            for chave_lista in ("erros", "errors", "avisos"):
+                val = parsed.get(chave_lista)
+                if val:
+                    partes.append(f"{chave_lista}={json.dumps(val, ensure_ascii=False)}")
+            if partes:
+                return " | ".join(partes)[:limite]
+    except Exception:
+        pass
+    return " ".join(raw.split())[:limite]
+
+
+def _eh_http_transiente(http_status: int) -> bool:
+    """True apenas para falhas de rede/timeout, rate-limit (429) ou 5xx."""
+    return http_status == 0 or http_status in (408, 429) or http_status >= 500
+
+
 def fetch_json(
     scraper,
     driver,
@@ -197,6 +229,7 @@ def fetch_json(
 ) -> Optional[dict]:
     """Fetch com retry transiente (1x), re-extração de tokens e tratamento 404-vazio / 401-403."""
     http_status = 0
+    detalhe = ""
     for tentativa in range(FETCH_RETRIES + 1):
         if tentativa > 0:
             time.sleep(BACKOFF_S)
@@ -220,9 +253,23 @@ def fetch_json(
             return None
 
         _raise_se_sessao(http_status, body, contexto)
-        scraper.log(f"Falha transiente HTTP {http_status} em {url[:120]}", level="WARN", job_id=job_id)
+        detalhe = _formatar_detalhe_erro_http(body)
 
-    raise ValueError(f"AMIL_API_TRANSIENTE: HTTP {http_status} persistiu após {FETCH_RETRIES + 1} tentativas")
+        if not _eh_http_transiente(http_status):
+            scraper.log(
+                f"Erro HTTP {http_status} em {contexto} ({url[:120]}): {detalhe}",
+                level="WARN",
+                job_id=job_id,
+            )
+            raise ValueError(f"AMIL_API_ERRO_HTTP_{http_status} ({contexto}): {detalhe}")
+
+        scraper.log(
+            f"Falha transiente HTTP {http_status} em {contexto} ({url[:120]}): {detalhe}",
+            level="WARN",
+            job_id=job_id,
+        )
+
+    raise ValueError(f"AMIL_API_TRANSIENTE: HTTP {http_status} persistiu após {FETCH_RETRIES + 1} tentativas ({detalhe})")
 
 
 def fetch_lote_json(
@@ -264,6 +311,11 @@ def fetch_lote_json(
             else:
                 transientes.append(url)
                 if tentativa == FETCH_RETRIES:
-                    scraper.log(f"Item transiente sem retry disponível (HTTP {status}): {url[:120]}", level="WARN", job_id=job_id)
+                    detalhe = _formatar_detalhe_erro_http(body)
+                    scraper.log(
+                        f"Item transiente sem retry disponível (HTTP {status}) em {url[:120]}: {detalhe}",
+                        level="WARN",
+                        job_id=job_id,
+                    )
         pendentes = transientes
     return resultado

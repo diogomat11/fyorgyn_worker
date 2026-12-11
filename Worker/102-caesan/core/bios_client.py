@@ -58,17 +58,12 @@ class BiosClient:
         """Recaptura os cookies do Selenium (após navegação relevante)."""
         self.session = self.get_authenticated_session()
 
-    def consultar_guia(self, numero_guia, cod_prestador):
-        """
-        OP2 — POST de consulta de solicitação/guia.
-
-        Payload fixo: {"coddao":490,"conteudo":null,"parametros":["W8",<guia>,<prestador>]}
-        onde <guia> = número da solicitação/guia e <prestador> = cod_prestador.
-        """
+    def _post_bios(self, coddao, parametros, label=""):
+        """Executa POST no webservice BIOS com retry de transporte e checagem de sessão."""
         payload = {
-            "coddao": BIOS_WS_CODDAO_CONSULTA,
+            "coddao": coddao,
             "conteudo": None,
-            "parametros": [BIOS_WS_CHAVE, int(numero_guia), str(cod_prestador)],
+            "parametros": parametros,
         }
 
         for attempt in range(BIOS_TENTATIVAS):
@@ -101,7 +96,34 @@ class BiosClient:
                 # Sessão expirada / erro funcional: relança para o retry da process_job relogar
                 raise
             except Exception as e:
-                logging.error(f"Erro na OP2 BIOS (guia {numero_guia}, tentativa {attempt+1}): {e}")
+                logging.error(f"Erro na OP2 BIOS ({label or coddao}, tentativa {attempt+1}): {e}")
                 if attempt == BIOS_TENTATIVAS - 1:
                     raise
                 time.sleep(3)
+
+    def consultar_guia(self, numero_guia, cod_prestador):
+        """
+        OP2 — POST de consulta de solicitação/guia.
+
+        Payload fixo: {"coddao":490,"conteudo":null,"parametros":["W8",<guia>,<prestador>]}
+        onde <guia> = número da solicitação/guia e <prestador> = cod_prestador.
+        """
+        return self._post_bios(
+            BIOS_WS_CODDAO_CONSULTA,
+            [BIOS_WS_CHAVE, int(numero_guia), str(cod_prestador)],
+            label=f"guia {numero_guia}",
+        )
+
+    def listar_solicitacoes(self, coddao, cod_prestador):
+        """Consulta listagem BIOS (544 Pendentes / 560 Autorizadas) por prestador."""
+        data = self._post_bios(
+            coddao,
+            [BIOS_WS_CHAVE, str(cod_prestador)],
+            label=f"coddao {coddao}",
+        )
+        conteudo = data.get("conteudo") or []
+        if conteudo and isinstance(conteudo, list) and isinstance(conteudo[0], list):
+            return [item for item in conteudo[0] if isinstance(item, dict)]
+        if isinstance(conteudo, list):
+            return [item for item in conteudo if isinstance(item, dict)]
+        return []

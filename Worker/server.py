@@ -21,6 +21,7 @@ app = FastAPI()
 sel_manager = SeleniumManager(max_drivers=1)  # Only 1 Chrome per worker to avoid leaks
 last_activity_time = datetime.now()
 job_lock = threading.Lock()  # Strict Concurrency Lock
+_current_job_id = None
 
 def maintain_driver_lifecycle():
     while True:
@@ -125,8 +126,10 @@ class JobRequest(BaseModel):
 @app.get("/")
 async def health_check():
     return {
-        "status": "ok", 
-        "drivers_active": list(sel_manager.drivers.keys())
+        "status": "ok",
+        "busy": job_lock.locked(),
+        "current_job_id": _current_job_id,
+        "drivers_active": list(sel_manager.drivers.keys()),
     }
 
 @app.post("/restart")
@@ -139,11 +142,13 @@ def restart_drivers():
 
 @app.post("/process_job")
 def process_job(job: JobRequest):
+    global _current_job_id
     # Prevent Dispatcher Timeouts/Overlaps from injecting 2 jobs into the SAME Chrome Window
     if not job_lock.acquire(blocking=False):
         print(f">>> REJECTED OVERLAP: Worker is already processing a job! Rejecting Job {job.job_id}")
         raise HTTPException(status_code=409, detail="Worker is currently busy processing another job. Try again later.")
 
+    _current_job_id = job.job_id
     db = None
     driver_key = (job.id_convenio, job.user_id)
     try:
@@ -232,6 +237,7 @@ def process_job(job: JobRequest):
         if db:
             try: db.close()
             except: pass
+        _current_job_id = None
         job_lock.release()
 
 def run_server(port=8000, log_queue=None):

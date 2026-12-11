@@ -20,6 +20,9 @@ class SeleniumManager:
         self.max_drivers = max_drivers
         self.lock = threading.Lock()
         self.inactivity_limit = timedelta(minutes=10) # Reduzido para 10 min por exigência de segurança (ex: Bradesco)
+        self.inactivity_limits_by_convenio = {
+            9: timedelta(minutes=45),  # AMIL mantém sessão ativa por longo período (~30+ min com refresh SPA)
+        }
 
     def touch(self, id_convenio, user_id=None):
         """Atualiza a estampa de tempo de atividade do driver."""
@@ -200,6 +203,12 @@ class SeleniumManager:
                 kwargs = {"options": options, "use_subprocess": True}
                 if version_main:
                     kwargs["version_main"] = version_main
+                cached_uc = os.path.join(
+                    os.path.expanduser("~"), "appdata", "roaming",
+                    "undetected_chromedriver", "undetected_chromedriver.exe",
+                )
+                if sys.platform == "win32" and os.path.isfile(cached_uc):
+                    kwargs["driver_executable_path"] = cached_uc
                 driver = uc.Chrome(**kwargs)
                 driver.maximize_window()
                 return driver
@@ -277,7 +286,9 @@ class SeleniumManager:
             now = datetime.now()
             to_close = []
             for key, last_time in self.last_activity.items():
-                if now - last_time > self.inactivity_limit:
+                id_conv = key[0] if isinstance(key, tuple) else key
+                limite = self.inactivity_limits_by_convenio.get(id_conv, self.inactivity_limit)
+                if now - last_time > limite:
                     if key in self.processing_keys:
                         continue  # Não fecha se o robô estiver processando ativamente
                     to_close.append(key)
