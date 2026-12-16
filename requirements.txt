@@ -16,6 +16,10 @@ xlsxwriter
 supabase
 gotrue
 
+# Captcha solver (IPASGO op0_login — híbrido ddddocr + Gemini)
+ddddocr
+google-genai
+
 # System / GUI
 psutil
 pystray

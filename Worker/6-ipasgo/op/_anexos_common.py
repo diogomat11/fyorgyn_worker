@@ -22,6 +22,18 @@ FORA_PRAZO_MARKER = "prazo de faturamento expirado"
 _PERMANENT_MARKERS_ANEXO = ("permanenterror", FORA_PRAZO_MARKER, "prazo expirado")
 
 _RE_FALHA_PORTAL = re.compile(r"\b(401|403|429|500|502|503)\b")
+# Erros de rede do Chrome (driver.get): reset/queda TCP, DNS, timeout. São
+# SOFT/transientes — nunca bloqueio hard (não abortam a fila na 1ª vez).
+_RE_FALHA_REDE = re.compile(
+    r"net::err_(connection_(reset|closed|refused|aborted|timed_out)|timed_out|"
+    r"internet_disconnected|name_not_resolved|network_changed|address_unreachable|"
+    r"empty_response|ssl_protocol_error|proxy_connection_failed)"
+)
+
+
+def is_falha_rede(err_str: str) -> bool:
+    """Falha de rede transiente entre o Chrome e o portal (ex.: ERR_CONNECTION_RESET)."""
+    return bool(_RE_FALHA_REDE.search(str(err_str or "").lower()))
 _KEYWORDS_FALHA_PORTAL = (
     "bloqueio", "bloqueado", "sessão rejeitada", "sessao rejeitada",
     "timeout", "rate limit", "too many requests", "limite de requisições",
@@ -39,7 +51,11 @@ def e_permanente_anexo(msg: str) -> bool:
 def is_falha_portal(err_str: str) -> bool:
     """Bloqueio/sessão rejeitada/indisponibilidade: falhas que justificam abortar a fila."""
     low = str(err_str or "").lower()
-    return bool(_RE_FALHA_PORTAL.search(low)) or any(k in low for k in _KEYWORDS_FALHA_PORTAL)
+    return (
+        bool(_RE_FALHA_PORTAL.search(low))
+        or any(k in low for k in _KEYWORDS_FALHA_PORTAL)
+        or is_falha_rede(low)
+    )
 
 
 def is_bloqueio_hard(err_str: str) -> bool:
@@ -53,7 +69,7 @@ def is_bloqueio_hard(err_str: str) -> bool:
 def is_sessao_rejeitada(err_str: str) -> bool:
     """Falhas que indicam sessão Selenium morta / portal instável (401/500/HTML)."""
     low = str(err_str or "").lower()
-    return bool(re.search(r"\b(401|500|502|503)\b", low)) or any(
+    return bool(re.search(r"\b(401|500|502|503)\b", low)) or is_falha_rede(low) or any(
         k in low for k in ("sessão rejeitada", "sessao rejeitada", "retornou html", "timeout", "portal indisponível")
     )
 
@@ -65,6 +81,8 @@ def classifica_falha(err_str: str) -> str:
         k in low for k in ("bloqueio", "bloqueado", "rate limit", "too many requests", "limite de requisições")
     ):
         return "bloqueio IPASGO"
+    if is_falha_rede(low):
+        return "falha de rede/conexão com o portal IPASGO"
     return "sessão rejeitada no portal IPASGO"
 
 

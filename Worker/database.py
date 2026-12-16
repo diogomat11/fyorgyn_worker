@@ -12,11 +12,14 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from dotenv import load_dotenv
 
+# ENV_FILE permite alternar o arquivo de configuração (ex.: .env_local apontando
+# para o banco Docker local) sem alterar o comportamento padrão de produção.
+_ENV_FILE = os.getenv('ENV_FILE', '.env')
 # Load .env from Worker directory, parent directories, or backend/.env
-load_dotenv(os.path.join(os.getcwd(), '.env'))
-load_dotenv(os.path.join(os.path.dirname(__file__), '.env'))
-load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
-load_dotenv(os.path.join(os.path.dirname(__file__), '..', '..', 'backend', '.env'))
+load_dotenv(os.path.join(os.getcwd(), _ENV_FILE))
+load_dotenv(os.path.join(os.path.dirname(__file__), _ENV_FILE))
+load_dotenv(os.path.join(os.path.dirname(__file__), '..', _ENV_FILE))
+load_dotenv(os.path.join(os.path.dirname(__file__), '..', '..', 'backend', _ENV_FILE))
 
 DB_USER = os.getenv("SUPABASE_DB_USER", "postgres")
 DB_PASSWORD = os.getenv("SUPABASE_PASSWORD", "")
@@ -121,8 +124,12 @@ _DB_NAME_URL = (_parsed.path or "/postgres").lstrip("/") or "postgres"
 
 import psycopg2
 
+# Banco local (Docker, sem SSL) falharia com sslmode=require; 'prefer' tenta SSL
+# e cai para conexão plana quando o servidor não suporta. Produção segue 'require'.
+_SSLMODE = "prefer" if (_HOST_DB or "") in ("localhost", "127.0.0.1", "::1") else "require"
+
 _PS2_KW = {
-    "sslmode": "require",
+    "sslmode": _SSLMODE,
     "prepare_threshold": None,
     "keepalives": 1,
     "keepalives_idle": 30,

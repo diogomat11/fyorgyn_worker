@@ -205,12 +205,23 @@ class IpasgoScraper(BaseScraper):
         spec = importlib.util.spec_from_file_location(op_name, op_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        
+
         # Try 'run' or 'execute'
         func = getattr(module, "run", None) or getattr(module, "execute", None)
         if not func:
             raise AttributeError(f"Módulo {op_name} não possui função 'run' ou 'execute'")
-            
+
+        # Varredura rápida do modal aviso-pos-login do WebPlan antes de cada
+        # OP (pode aparecer após abrir a aba do WebPlan e em qualquer OP).
+        try:
+            from core.utils import fechar_aviso_webplan
+
+            if getattr(self, "driver", None) is not None:
+                if fechar_aviso_webplan(self.driver, log=lambda m: self.log(str(m), level="WARN")):
+                    self.log(f"Modal aviso-pos-login fechado antes de {op_name}")
+        except Exception as sweep_err:
+            self.log(f"Aviso: varredura do modal aviso-pos-login falhou: {sweep_err}", level="WARN")
+
         return func(self, job_data)
 
     def process_job(self, rotina, job_data):
@@ -376,10 +387,22 @@ class IpasgoScraper(BaseScraper):
                 except Exception:
                     pass
 
-        for attempt in range(0 if execution.status == "error" else self.max_retries):
+        # Falha de REDE (net::ERR_CONNECTION_RESET/CLOSED/TIMED_OUT...) vem de
+        # driver.get() na navegação (login/bootstrap) — ANTES do upload. Retry
+        # em processo é seguro (sem risco de anexo duplicado) e evita queimar
+        # 1 das 3 tentativas do dispatcher por um reset TCP transiente
+        # (incidente job #31730). max_attempts é capturado aqui porque OP19/21
+        # sobrescrevem self.max_retries=1 durante a execução.
+        max_attempts = 0 if execution.status == "error" else self.max_retries
+        net_retries = 0
+        MAX_NET_RETRIES = 2
+        attempt = 0
+        force_login = False
+        while attempt < max_attempts:
             try:
                 # Check session
-                need_login = attempt > 0
+                need_login = attempt > 0 or force_login
+                force_login = False
                 if not need_login:
                     try:
                         url = self.driver.current_url if self.driver else "data:,"
@@ -406,6 +429,34 @@ class IpasgoScraper(BaseScraper):
                 break
             except Exception as e:
                 error_msg = str(e)
+                _low_err = error_msg.lower()
+                if "net::err_" in _low_err and net_retries < MAX_NET_RETRIES:
+                    net_retries += 1
+                    espera = 10 * net_retries
+                    self.log(
+                        f"Falha de rede transiente com o portal IPASGO ({net_retries}/{MAX_NET_RETRIES}); "
+                        f"reciclando instância do Chrome e re-tentando com re-login em {espera}s: "
+                        f"{error_msg.splitlines()[0][:200]}",
+                        level="WARN", job_id=job_id,
+                    )
+                    reciclado = False
+                    try:
+                        from server import sel_manager
+                        with sel_manager.lock:
+                            sel_manager.close_driver((self.id_convenio, self.user_id))
+                            sel_manager.close_driver(self.id_convenio)
+                        self.driver = None
+                        reciclado = True
+                    except Exception:
+                        pass
+                    if not reciclado and self.driver:
+                        try:
+                            self.driver.get("about:blank")
+                        except Exception:
+                            pass
+                    time.sleep(espera)
+                    force_login = True
+                    continue  # não consome tentativa
                 # Para OP19/OP21 (anexos) ou bloqueio do IPASGO, fail-fast:
                 # (\b evita falso positivo com dígitos de guia/senha na mensagem)
                 if is_op_anexo or (
@@ -416,11 +467,12 @@ class IpasgoScraper(BaseScraper):
                     execution.status = "error"
                     break
                 self.log(f"Attempt {attempt+1} failed: {error_msg}", level="ERROR", job_id=job_id)
-                if attempt < self.max_retries - 1:
+                if attempt < max_attempts - 1:
                     time.sleep(5)
                 else:
-                    self.log(f"Fail-fast para OP anexos/bloqueio IPASGO: {error_msg}", level="WARN", job_id=job_id)
+                    self.log(f"Tentativas esgotadas IPASGO: {error_msg}", level="WARN", job_id=job_id)
                     execution.status = "error"
+                attempt += 1
 
         execution.end_time = datetime.now()
         execution.duration_seconds = int((execution.end_time - start_time).total_seconds())

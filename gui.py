@@ -8,7 +8,7 @@ import os
 # run_gui.bat does not source the .env file, so we load it here explicitly.
 def _load_dotenv():
     from pathlib import Path
-    env_file = Path(__file__).parent / ".env"
+    env_file = Path(__file__).parent / os.getenv("ENV_FILE", ".env")
     if not env_file.exists():
         return
     with open(env_file, "r", encoding="utf-8") as f:

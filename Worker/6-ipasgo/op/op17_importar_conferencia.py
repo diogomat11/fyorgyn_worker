@@ -80,6 +80,11 @@ def bootstrap_conferencia_context(driver, scraper, job_id, protocolo, skip_if_sa
     try:
         driver.get(target_url)
     except Exception as e:
+        # Erro de rede (net::ERR_CONNECTION_RESET etc.) é transiente: sem o
+        # prefixo "Bloqueio", senão is_bloqueio_hard() abortaria em cascata
+        # toda a fila de anexos do protocolo por um reset TCP (job #31730).
+        if "net::err_" in str(e).lower():
+            raise RuntimeError(f"Falha de rede ao carregar ConferenciaFaturamento (protocolo {protocolo}): {e}")
         raise RuntimeError(f"Bloqueio ou timeout ao carregar ConferenciaFaturamento (protocolo {protocolo}): {e}")
     finally:
         try:

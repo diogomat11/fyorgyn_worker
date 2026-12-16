@@ -15,6 +15,26 @@ X_LOGIN_BUTTON   = '//*[@id="wtLoginButton"]'
 X_LOGIN_ERROR_MESSAGE = '//*[contains(@class, "error") or contains(@id, "msgErro")]'
 X_LOGIN_LOADING       = '//*[contains(@class, "loading") or contains(@id, "loader")]'
 
+# ===========================
+# CAPTCHA PÓS-LOGIN — F5 BIG-IP Bot Defense (ASM)
+# O WAF F5 pode interceptar o POST de login e exibir página própria de
+# challenge: imagem data-URI (GIF ~310x80) no canto superior esquerdo,
+# input #ans, botão #jar (submit via JS), ícone alt="bottle" (nova imagem),
+# "Your support ID is: ..." e script #f5_cspm. O form de login some.
+# ===========================
+# Assinatura definitiva da página F5 (presença do input de resposta)
+X_CAPTCHA_PAGE = "//input[@id='ans' and @name='answer']"
+# Imagem do captcha: data-URI com largura renderizada > 100px (ícones são 48x48)
+X_CAPTCHA_IMG = "//img[starts-with(@src,'data:image')]"  # filtrar width>100 no Python
+# Resposta + submit via JS do F5
+X_CAPTCHA_INPUT = "//input[@id='ans' and @name='answer']"
+X_CAPTCHA_SUBMIT = "//button[@id='jar']"
+# Regenera a imagem do captcha
+X_CAPTCHA_REFRESH = "//img[@alt='bottle'] | //a[img[@alt='bottle']]"
+# Máx. tentativas de resolução do captcha antes de falhar o job.
+# Ciclos de recuperação (conexão resetada) também consomem tentativa.
+CAPTCHA_MAX_ATTEMPTS = 5
+
 
 # ===========================
 # MENU / HOME
