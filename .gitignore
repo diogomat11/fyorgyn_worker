@@ -9,6 +9,7 @@ Thumbs.db
 
 # Environments
 .env
+.env_local
 BaseGuias_backend.env
 
 # Logs and Debugs
@@ -32,3 +33,6 @@ test_scripts/
 # Debug dumps
 Worker/**/debug/
 debug/
+
+# Ferramenta graphify (cache pesado)
+graphify-out/
