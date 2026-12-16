@@ -50,7 +50,8 @@ def post_hub(path, json=None, timeout=30, extra_base=None):
     ultimo = None
     for base in hub_bases(extra_base):
         try:
-            r = requests.post(f"{base}{path}", json=json, timeout=timeout)
+            from hub_sign import post_signed
+            r = post_signed(requests, f"{base}{path}", json, timeout=timeout)
             if r.status_code < 500:
                 return r, base
             ultimo = f"HTTP {r.status_code}"
