@@ -16,10 +16,22 @@ def run(scraper, job_data):
     id_paciente = str(job_data.get("id_paciente", "0")).strip()
     
     if not data_inicio:
-        data_inicio = datetime.now().strftime("%Y-%m-%01") # Inicio do mes atual
+        data_inicio = datetime.now().strftime("%Y-%m-01") # Inicio do mes atual
     if not data_fim:
         data_fim = datetime.now().strftime("%Y-%m-%d")
-        
+
+    # Janela invertida (data_inicio > data_fim) faz o portal responder um dict
+    # de erro em vez da lista de atendimentos (job 31746, 2026-12-16): normaliza.
+    try:
+        if str(data_inicio) > str(data_fim):
+            scraper.log(
+                f"Janela invertida recebida (data_inicio={data_inicio} > data_fim={data_fim}) — trocando.",
+                level="WARN", job_id=job_id
+            )
+            data_inicio, data_fim = data_fim, data_inicio
+    except Exception:
+        pass
+
     scraper.log(f"Parametros: data_inicio={data_inicio}, data_fim={data_fim}, id_paciente={id_paciente}", job_id=job_id)
     
     # Payload POST form-encoded
