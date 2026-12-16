@@ -18,7 +18,11 @@ API_SSO_EMITIR_URL = f"{APP_URL}/api/sso/emitir"  # POST {destino} + Bearer → 
 # Tela pós-SSO: precisa estar no MENU da conta (a API valida — 422 "Tela não
 # encontrada no seu menu."). Ajustável por env para contas com permissões
 # diferentes (CLMF_SSO_DESTINO).
-SSO_DESTINO = os.getenv("CLMF_SSO_DESTINO", "/prontuarios/home/status/1")
+# 2026-12-16: o portal RENOMEOU as telas — /prontuarios/... saiu do menu e virou
+# /evolution/... (evoluções) e /schedule/... (agenda). O default passa a ser a
+# AGENDA (/schedule/home/1), medida ao vivo no menu real (data-antigo do painel;
+# mapa completo em Local_worker/docs/fluxos/101-aba_clmf/mapa_telas_2026-12.md).
+SSO_DESTINO = os.getenv("CLMF_SSO_DESTINO", "/schedule/home/1")
 LOGIN_PROBE_TIMEOUT = 10          # sonda GET / sem seguir redirect (is_logged_in)
 AJAX_TIMEOUT = 60                 # POSTs de login/SSO e chamadas AJAX das OPs
 

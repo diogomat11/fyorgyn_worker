@@ -10,7 +10,7 @@
 |---|---|---|
 | `APP_URL` | `https://app.abalarissamartinsferreira.com.br` | Painel NOVO — autenticação (`/api/auth/login`) e emissão SSO (`/api/sso/emitir`) |
 | `BASE_URL` | `https://abalarissamartinsferreira.com.br` | Sistema ANTIGO (PHP, raiz) — todas as URLs de AJAX/telas das OPs (`_ajax/Schedule.ajax.php`, `pagamentos/home`, `schedule/*`, `prontuarios/*`) |
-| `SSO_DESTINO` | env `CLMF_SSO_DESTINO` (default `/prontuarios/home/status/1`) | Tela do sistema antigo que o SSO abre — **precisa estar no MENU da conta** (a API recusa com 422 destino fora do menu) |
+| `SSO_DESTINO` | env `CLMF_SSO_DESTINO` (default `/schedule/home/1` — telas renomeadas pelo portal em 2026-12; mapa completo em mapa_telas_2026-12.md) | Tela do sistema antigo que o SSO abre — **precisa estar no MENU da conta** (a API recusa com 422 destino fora do menu) |
 
 ## Fluxo implementado (`core/scraper.py` → `AbaClmfScraper.login`; OP0 é wrapper fino)
 
