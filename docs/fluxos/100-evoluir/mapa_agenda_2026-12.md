@@ -56,3 +56,31 @@ Authorization: <window.dashboardAuthHeader>     ← token do SPA; cookies SOZINH
 - Paginação/janela máxima do endpoint (usar janelas semanais se grande)
 - Status do portal → status do HUB: enumerar valores ('concluida', 'confirmada', 'falta'...)
   numa janela maior na implementação
+
+## ATUALIZAÇÃO 2026-12-17 — endpoint de DETALHE (muda o desenho da OP9)
+
+**`GET /api/agenda/{uuid}`** (mesmo header Authorization) — validado ao vivo: retorna o
+agendamento completo:
+
+- **IDs universais**: `paciente_id`, `profissional_id`, `plano_saude_id`, `especialidade_id`,
+  `area_atendimento_id`, `sala_id` (UUIDs) + nomes — bindings de-para por chave universal
+  (paciente `exato` sem depender de nome; convênio direto, não precisa da rota via carteirinha)
+- **`nome_plano_saude`** (ex.: 'Bradesco Convencional') — convênio vem no próprio detalhe
+- **`numero_guia`** (quando há guia vinculada), `subiu_a_guia`, `sem_assinatura`,
+  `faturado`, `data_do_faturamento`, `guia_cobre_varios_procedimentos` — ciclo TISS/faturamento
+- `status` (valores vistos: 'concluida', 'reposicao'...), `confirmed_at`, `tipo_agendamento`,
+  `tempo_consulta`, reposição (`parent_id`, `id_prof_origem/destino`, `status_reposicao`)
+- `data_nascimento_paciente`, `observacao`, `valor_sessao_particular`
+- Procedimentos: aparecem nos agendamentos de avaliação (`tipoagendamento_proc`) — capturar
+  o payload completo e inspecionar em cenário real na implementação
+
+### Desenho final OP9 (v2)
+
+1. **Listagem da janela**: `obtem-agenda-calendario` (ou `obtem-indicadores-agenda`) → ids
+2. **Detalhe por id**: `GET /api/agenda/{uuid}` (batch; ~N chamadas = N agendamentos da janela)
+3. Upsert `agendamentos` com `id_integrador=100` + de-para via `mapeamento_service`
+   (convenio por `plano_saude_id`/`nome_plano_saude`; paciente por `paciente_id`;
+   profissional por `profissional_id`/conselho) + `numero_guia` → vinculação de guias
+4. TTL do token: login a cada job (op0) — token expira em minutos (401 medido)
+
+Nota: `obtem-indicadores-agenda` também retorna listagem (usada nos indicadores da tela).
