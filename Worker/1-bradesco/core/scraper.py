@@ -31,6 +31,7 @@ from models import Convenio, JobExecution, UserConvenio
 from security_utils import decrypt_password
 from database import SessionLocal
 from core.exceptions import LoginFailedError, MfaError, SessionExpiredError
+from core.session_check import sessao_autorize_valida
 
 
 class BradescoScraper(BaseScraper):
@@ -375,11 +376,19 @@ class BradescoScraper(BaseScraper):
                         # um job do Fature (e vice-versa) — cada contexto só
                         # dispensa login na SUA área autenticada.
                         if contexto == "fature":
+                            # Fature: expressão histórica intacta (escopo do
+                            # novo autenticador é SOMENTE o Autorize).
                             autenticado = url_l.startswith("https://portal.orizon.com.br/fature/")
+                            if "login" in url_l or "/acesso-restrito" in url_l:
+                                autenticado = False
                         else:
-                            autenticado = url_l.startswith("https://www.polimed.com.br/autorize/")
-                        if "login" in url_l or "/acesso-restrito" in url_l:
-                            autenticado = False
+                            # Autorize: função pura com as 2 correções do novo
+                            # autenticador (HAR login_AUTORIZE.har, 28/12/2026):
+                            # domínio apex SEM www + check de tela de login no
+                            # PATH — a home nova carrega loginPrestador=<user>
+                            # na query, o que dava falso-positivo no check da
+                            # URL inteira e forçava re-login em todo job.
+                            autenticado = sessao_autorize_valida(url)
                         if not autenticado:
                             need_login = True
                         elif self.driver:

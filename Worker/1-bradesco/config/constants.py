@@ -5,10 +5,28 @@
 
 # ===========================
 # LOGIN PAGE (Polimed/Orizon)
+# Autenticador em 2 etapas (HAR login_AUTORIZE.har, 28/12/2026):
+#   1) Identificação (form #formIdentificacao) → POST /autenticadorOrizon/identificarUsuario
+#   2) Senha na tela authSSO (form #formLogin) → POST /autenticadorOrizon/authSSO/autenticar
+#      → páginas-ponte auto-submit → home /autorize/prestadores/home (login completo)
 # ===========================
-LOGIN_FIELD_USERNAME = 'usuario.login'   # Seletor: name="usuario.login"
-LOGIN_FIELD_PASSWORD_ID = 'senha'        # Seletor: id="senha"
+LOGIN_FIELD_IDENTIFICACAO_ID = "login"  # Seletor: id="login" (etapa 1)
+LOGIN_BUTTON_IDENTIFICACAO_XPATH = "//*[@id='formIdentificacao']/button"
+LOGIN_FIELD_PASSWORD_ID = 'senha'        # Seletor: id="senha" (etapa 2, tela authSSO)
 LOGIN_BUTTON_XPATH = "//*[@id='formLogin']/button"
+# Marcador de login completo: pós-senha, 2 páginas-ponte com auto-submit JS
+# terminam em /autorize/prestadores/home?tokenHashUsuario=<JWT> (SPA Angular)
+LOGIN_SUCESSO_URL_PARCIAL = "/autorize/prestadores/home"
+# Erro de credencial na nova tela do autenticador (plano_mfa_bradesco, HAR)
+LOGIN_ERRO_TITULO_XPATH = "//span[contains(@class,'erro-titulo')]"
+# Redirecionamento quando a senha está expirada (isMostraModalAtualizacaoSenha)
+LOGIN_SENHA_EXPIRADA_URL_PARCIAL = "/autorize/senha-expira"
+# Página de bloqueio por SESSÃO ÚNICA (LGPD — 1 login por usuário): o portal
+# redireciona para cá quando já existe sessão ativa com o mesmo login. NÃO há
+# botão "derrubar" no novo fluxo (era o diálogo do fluxo antigo) — a sessão
+# anterior precisa ser encerrada nela mesma (botão Sair) ou expira (~30 min).
+# Evidência: diag_op0_bloqueio_ativo.py + scratch/smoke_op0/bloqueio_pos_login_*.png
+LOGIN_BLOQUEIO_URL_PARCIAL = "/autorize/block-session"
 
 # ===========================
 # OP1 - SOLICITAR AUTORIZAÇÃO SADT
