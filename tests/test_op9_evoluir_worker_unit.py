@@ -467,8 +467,9 @@ por_nome = {a["nome_paciente"]: a for a in res["agendamentos"]}
 check("quem está no Pré-Faturamento sai com a guia do relatório; nova sai com '' (sem guia)",
       por_nome["Maria da Silva"].get("numero_guia") == "2003868127" and por_nome["Nova Sem Guia"].get("numero_guia") == "",
       str({k: v.get("numero_guia", "«sem chave»") for k, v in por_nome.items()}))
-check("detalhe não é consultado quando o relatório já cobre",
-      not any(u.startswith(RAIZ_DETALHE) for u, p in sess.chamadas), str([u[-40:] for u, p in sess.chamadas]))
+check("detalhe só para o item sem plano (V5.2); os cobertos pelo relatório não são consultados",
+      [u for u, _ in sess.chamadas if u.startswith(RAIZ_DETALHE)] == [op9.DETALHE_URL.format(uuid="n2")],
+      str([u[-40:] for u, p in sess.chamadas]))
 check("atendimento com 2 procedimentos: numero_guia = 1ª guia + guias_itens com os 2 itens",
       por_nome["Maria da Silva"].get("numero_guia") == "2003868127"
       and por_nome["Maria da Silva"].get("guias_itens") == [{"item_id": "", "numero_guia": "2003868127"},

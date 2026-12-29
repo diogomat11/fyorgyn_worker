@@ -77,6 +77,7 @@ GUIAS_URL = f"{BASE}/painel/relatorios/guias-subiram"  # Pré-Faturamento: atend
 DETALHE_URL = f"{BASE}/api/agenda/{{uuid}}"
 LISTAGEM_DIAS = 7  # fatias semanais: teto de janela do endpoint não mapeado (mapa_agenda_2026-12.md)
 DETALHE_LIMITE = 150  # detalhe custa 1–4 s cada: acima disso o resto fica sem informação de guia
+PLANO_DETALHE_LIMITE = 200  # V5.2: plano pelo detalhe para itens sem plano (grade não o traz)
 FUSO_LOCAL = timezone(timedelta(hours=-3))  # America/Sao_Paulo sem DST; só entra se `data` vier em UTC
 
 def _pode_ter_guia(st_norm):
@@ -345,6 +346,57 @@ def _guia_do_detalhe(sess, agenda_id):
               "numero_guia": " ".join(str(p.get("numero_guia") or "").split())}
              for p in (proc if isinstance(proc, list) else []) if isinstance(p, dict)]
     return " ".join(str(j.get("numero_guia") or "").split()), itens
+
+
+def _plano_do_detalhe(sess, agenda_id):
+    """(nome_plano_saude, plano_saude_id) do detalhe do agendamento, ou (None, None).
+
+    401 com token → SessaoExpirada (dispatcher refaz login e repete); demais falhas
+    devolvem vazio — o item segue pendente de plano no hub."""
+    r = sess.get(DETALHE_URL.format(uuid=agenda_id), timeout=30)
+    if r.status_code == 401 and sess.headers.get("Authorization"):
+        raise SessaoExpirada("detalhe 401 — token expirado (aguardando login + retry)")
+    if r.status_code != 200:
+        return None, None
+    try:
+        j = r.json()
+    except ValueError:
+        return None, None
+    if not isinstance(j, dict):
+        return None, None
+    return (j.get("nome_plano_saude"), j.get("plano_saude_id"))
+
+
+def _planos_do_detalhe(sess, agendamentos, cont):
+    """V5.2: completa o plano dos itens que ficaram sem ele.
+
+    A grade não traz plano — ele vem do relatório, que só lista o que está em aberto;
+    itens Confirmados/Concluídos/Falta fora do relatório ficavam SEM plano e o hub
+    não resolvia o convênio no de-para (virava pendente/NULL). O detalhe do
+    atendimento traz nome_plano_saude + plano_saude_id: busca limitada a
+    PLANO_DETALHE_LIMITE por job (1–4 s cada); o resto segue pendente para os
+    syncs seguintes. Nunca derruba a sincronização."""
+    faltando = sorted(
+        (a for a in agendamentos if not a.get("nome_plano_saude") and a.get("agenda_id")),
+        key=lambda a: str(a.get("data") or ""))
+    cont["plano_sem_plano_na_grade"] = len(faltando)
+    busca = faltando[:PLANO_DETALHE_LIMITE]
+    cont["plano_limite"] = max(0, len(faltando) - len(busca))
+    ok = 0
+    for a in busca:
+        try:
+            nome, plano_id = _plano_do_detalhe(sess, a["agenda_id"])
+        except SessaoExpirada:
+            raise
+        except Exception:  # noqa: BLE001 — detalhe falhou: item segue sem plano
+            nome, plano_id = None, None
+        if nome:
+            a["nome_plano_saude"] = nome
+            if plano_id:
+                a["plano_saude_id"] = plano_id
+            ok += 1
+    cont["plano_no_detalhe"] = ok
+    cont["plano_detalhe_erro"] = len(busca) - ok
 
 
 def _guias_do_portal(sess, data_inicio, data_fim, agendamentos, cont):
@@ -669,6 +721,8 @@ def run(scraper, job_data):
             except Exception as e:  # diagnóstico nunca derruba a sincronização
                 scraper.log(f"[Evoluir] DIAG falhou: {type(e).__name__}: {str(e)[:160]}", level="WARN", job_id=job_id)
         agendamentos, excluidos, contagem = _combinar(relatorio, listagem, data_inicio, data_fim)
+        # plano dos itens sem plano (detalhe, V5.2): sem isso o hub não resolve o convênio
+        _planos_do_detalhe(sess, agendamentos, contagem)
         # número da guia de cada atendimento (Pré-Faturamento + detalhe) — v5.1
         _guias_do_portal(sess, data_inicio, data_fim, agendamentos, contagem)
         for e in excluidos:
