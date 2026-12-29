@@ -83,4 +83,91 @@ agendamento completo:
    profissional por `profissional_id`/conselho) + `numero_guia` → vinculação de guias
 4. TTL do token: login a cada job (op0) — token expira em minutos (401 medido)
 
-Nota: `obtem-indicadores-agenda` também retorna listagem (usada nos indicadores da tela).
+Nota: `obtem-indicadores-agenda` **não** traz listagem — devolve só contadores (verificado em 19/12; a nota anterior estava errada).
+
+## ATUALIZAÇÃO 2026-12-19 — a legenda da Agenda é o `status` da grade; V5 da OP9 (jobs #32114–#32119)
+
+**Legenda × grade.** `GET /api/obtem-indicadores-agenda?dataInicial=AAAA-MM-DD&dataFinal=AAAA-MM-DD`
+(mesmo header) devolve a legenda da tela da Agenda, e cada número é a contagem do campo
+`status` da grade (`obtem-agenda-calendario`) na janela — conferido em 14–18/12/2026:
+
+| indicador | `status` da grade | janela | no hub |
+|---|---|---|---|
+| `qtdeagendados` (Agendados) | `nova` | 89 | A Confirmar |
+| `qtdepreconfirmados` | `preconfirmada` | 0 | A Confirmar |
+| `qtdeconfirmados` (Confirmados) | `confirmada` | 26 | Confirmado |
+| `qtdeevolucoes` (Evoluídos) | `concluida` | 857 | Confirmado + `evolucao_registrada` |
+| `qtdefaltas` (Faltas) | `falta` | 379 | Falta |
+| `qtdesubstituicoes` | `substituida` | 16 | Excluído |
+| `qtdereposicoes` (Reposições) | `reposicao` | 50 | Excluído |
+
+**O que a sondagem de 18–19/12 estabeleceu:**
+
+- O relatório `/painel/relatorios/agendamentos` só lista o que está **em aberto** (`Nova`/`Reposicao`):
+  não serve para status, só para o **Plano**. Linha que sai de aberto some dele.
+- `reposicao` é um **marcador** (`parent_id` nulo); a reposição realizada é um **filho** com status
+  normal (`status_pai='reposicao'`) e conta na própria categoria — igual à legenda.
+- Mesmo paciente no mesmo horário pode ter **atendimentos paralelos** (sala/profissional diferentes;
+  41 casos na janela): a identidade é a chave completa `nome|data/hora|sala|profissional`.
+- O relatório escreve nomes em Title Case ("Dos Santos") e a grade na caixa original ("dos
+  Santos"): o hub casa pela chave **normalizada** e reusa o `id_externo` já gravado.
+- A conta de faltas muda ao longo do dia (279 no print da manhã → 379 à tarde): é lançamento no
+  portal, não regra de mapeamento.
+
+**Desenho V5 da OP9:** grade = esqueleto e status; relatório = plano (chave completa, 1×1 por
+paciente+horário quando a sala/profissional mudou); `substituida`/`reposicao`/canceladas →
+`excluidos`; indicadores do portal no payload e no log (`portal × entregue`). No hub
+(`_sync_evoluir_op9`): ausente da grade na janela e duplicata antiga → `Excluído`; log final
+`hub na janela × legenda do portal`. Grade indisponível → só relatório em aberto, nada excluído.
+Param `diag: 1` (+ `diag_paciente`) da OP9 mantém o modo de reconciliação no log do job.
+
+## ATUALIZAÇÃO 2026-12-19 (2) — número da guia: rota Pré-Faturamento; a guia é por ITEM de procedimento; V5.1 da OP9
+
+A grade não traz `numero_guia`. As fontes, sondadas em 14–18/12/2026 (jobs #32120–#32123 + sonda standalone):
+
+| fonte | uso | custo |
+|---|---|---|
+| `GET /painel/relatorios/guias-subiram?paciente_id=0&data_inicial&data_final` (**Pré-Faturamento**, sem `form_subiu_a_guia`) | todos os atendimentos com guia | ~3,5 MB / 30 s por janela de 5 dias |
+| `GET /api/agenda/{uuid}` (detalhe) | só para concluído/confirmado que ficou de fora do relatório | 1–4 s cada |
+
+- **Não mandar `plano_saude_id`** no Pré-Faturamento: com `plano_saude_id=Todas` o portal responde **HTTP 500**.
+- Ele filtra pela **data de faturamento** (`data_do_faturamento`), não pela data do atendimento: 9 concluídos
+  da janela com a data de faturamento mexida para antes dela não aparecem (o detalhe cobre; janela alargada
+  −90 d os traria, mas são 44,6 MB).
+- Colunas: `[checkbox] | Paciente | Plano | Especialidade | Guia | Assinada? | Subiu? | Faturado? | Horário |
+  Data de faturamento | Qtd. uso da Guia`. O `tr` leva `data-plano-nome` e `data-exige-guia-unica`.
+
+**A guia é por ITEM de procedimento.** O Pré-Faturamento tem **uma linha por item**: a célula
+`td.guia-cell.editable-guia` leva `data-id` = UUID do agendamento (o `id` da grade) e `data-item-id` =
+UUID do item (vazio quando o atendimento tem um só procedimento; 304 de 899 atendimentos de 1 item vêm
+preenchidos). Atendimento com mais de um procedimento vem em mais de uma linha, cada uma com a sua guia,
+na ordem do portal. No detalhe: `procedimentos_guias: [{id, linha_id, nome_snapshot, numero_guia, …}]`
+— `id` = o `data-item-id`; a lista vem **vazia** quando há um só procedimento, e aí a guia é o
+`numero_guia` de topo (com vários, `numero_guia` de topo = o do 1º item). Há ainda
+`guia_cobre_varios_procedimentos` e `contabilizacao_unica_guia` (ambos `false` nos casos vistos).
+
+Em 14–18/12/2026: 927 linhas, 913 atendimentos, **14 com 2 itens** (mesmo paciente, mesmo horário;
+10 de Psicologia ×2 e 4 de Avaliação Neuro ×2; em 2 deles a guia se repete nos itens), 882 na grade.
+Na grade com guia: `concluida` 848, `confirmada` 26, `falta` 8 (falta com guia existe no portal).
+
+**O que a célula "Guia" pode trazer** (além do número): `Em Analise` (143 — guia ainda em análise na
+operadora, não há número) e `Particular` (27). Nenhuma das duas é número de guia.
+
+**Desenho V5.1 da OP9:** cada item vivo sai com `numero_guia` = a 1ª guia do atendimento, ou `''`
+quando o portal não tem número (nova/pré-confirmada/falta fora do relatório, `Em Analise`,
+`Particular`); com mais de um procedimento sai também `guias_itens: [{item_id, numero_guia}]`.
+Item **sem** a chave = sem informação (relatório fora do ar e detalhe esgotado em `DETALHE_LIMITE`).
+No hub (`_sync_evoluir_op9`): a chave é autoritativa — número → `agendamentos.numero_guia` com
+**saldo −1** na `base_guias` do tenant (espelho do +1 da desvinculação); `''` → desvincula e devolve o
+saldo; sem a chave → não mexe; `Falta` fica sem guia. `GET /agendamentos/` devolve `guia_cadastrada`
+(existe a guia na base do mesmo tenant) e o frontend acende o aviso **"Guia não cadastrada ou digitada
+incorretamente"**.
+
+**Ao vivo** (jobs #32125 e #32126, tenant 14, 14–18/12): worker `720 com guia (relatório 715, detalhe 5) |
+464 sem guia | 140 com guia em análise | 27 particular | 0 sem informação | 14 com mais de um procedimento`;
+hub `vinculadas 720`, das quais **313 de 464 guias não cadastradas** na base (416 atendimentos); saldos das
+151 guias cadastradas (IPASGO) caíram exatamente 1 por atendimento (−304); a 2ª sincronia não mexeu em nada.
+
+**Pendência de modelo:** `agendamentos` é 1:1 com procedimento (`numero_guia` único). Hoje só a 1ª
+guia de um atendimento multi-procedimento cabe nela; os itens ficam no payload do job. O destino é a
+`agendamento_itens` planejada (plano TISS §0.3) — um item por procedimento, cada um com a sua guia.
