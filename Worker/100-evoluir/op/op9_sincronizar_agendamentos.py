@@ -62,11 +62,12 @@ import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from html import unescape
-from unicodedata import category, normalize
 
 from bs4 import BeautifulSoup
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.agenda import SessaoExpirada, chave_completa as _chave_completa, norm as _norm  # noqa: E402  (fonte única — E-20/D-E1)
 
 BASE = "https://sistemaevoluir.com.br"
 RELATORIO_URL = f"{BASE}/painel/relatorios/agendamentos"
@@ -117,16 +118,6 @@ _INDICADORES = (
 )
 
 _RE_FUSO = re.compile(r"(Z|[+-]\d{2}:?\d{2})$")
-
-
-class SessaoExpirada(ConnectionError):
-    """401 da grade com token enviado → o dispatcher refaz o login e repete o job."""
-
-
-def _norm(txt):
-    """Mesma regra do normalizar_texto do hub: sem acentos, espaços colapsados, upper."""
-    s = normalize("NFD", str(txt or ""))
-    return " ".join("".join(c for c in s if category(c) != "Mn").split()).upper()
 
 
 def _chave(nome, data_hm):

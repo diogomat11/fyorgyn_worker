@@ -1,10 +1,10 @@
-"""OP importar_catalogo do Evoluir (id_integrador=100) — onda 2, DEV-10.
+"""OP importar_catalogo do Evoluir (id_integrador=100) — onda 2, DEV-10 + E-11.
 
 Estágio 1 do de-para (plano docs/plano_estrategia_mapeamento_integracoes.md D5):
 lê o catálogo disponível no portal e devolve itens para a fila de mapeamento do HUB.
 O portal NÃO expõe endpoints de unidades/procedimentos/convênios — hoje são
-importáveis: areas (especialidades), profissional (lista + detalhe) e paciente.
-Agenda (sincronizar_agendamentos) segue bloqueada — backlog E1 (sondagem de /api/*).
+importáveis: areas (especialidades), profissional (lista + detalhe), paciente e
+tipos de falta (motivo_falta — E-11, plano_evoluir_implantacao_ops.md D-E4).
 
 Padrões: espelha op5_ImportCorpoClinico.py (mesma sessão/parsing) e o contrato do
 101-aba_clmf/op/op_catalogo_importar.py: retorno {"catalogo": [{entidade,
@@ -15,6 +15,43 @@ import re
 from bs4 import BeautifulSoup
 
 BASE = "https://sistemaevoluir.com.br"
+
+
+def _parsear_tipos_falta(soup) -> list:
+    """Extrai os tipos de falta do HTML server-side de /painel/cadastros/tipos-falta.
+
+    Cada linha é um div.user-row[data-id=UUID] com Nome (input[value]) e os campos
+    Contabilizar/Status no texto. Itens no contrato do de-para (entidade
+    motivo_falta) — o hub resolve o vínculo com motivos_faltas (auto por nome)."""
+    itens = []
+    vistos = set()
+    for row in soup.find_all("div", class_="user-row"):
+        id_externo = (row.get("data-id") or "").strip()
+        if not id_externo or id_externo in vistos:
+            continue
+        texto = row.get_text(" ", strip=True)
+        nome = ""
+        inp = row.find("input")
+        if inp and (inp.get("value") or "").strip():
+            nome = inp["value"].strip()
+        if not nome:
+            mch = re.search(r"Nome:\s*(.+?)\s*(?:Contabilizar:|$)", texto)
+            nome = mch.group(1).strip() if mch else ""
+        if not nome:
+            continue
+        vistos.add(id_externo)
+        mst = re.search(r"Status:\s*(\w+)", texto)
+        itens.append({
+            "entidade": "motivo_falta",
+            "id_externo": id_externo,
+            "nome_externo": nome,
+            "payload": {
+                "portal": "evoluir",
+                "contabilizar": bool(re.search(r"Contabilizar:\s*Sim\b", texto)),
+                "status": mst.group(1) if mst else "",
+            },
+        })
+    return itens
 
 
 def run(scraper, job_data):
@@ -127,6 +164,13 @@ def run(scraper, job_data):
         if not rows or novos == 0:
             break
     scraper.log(f"{pacientes} pacientes importados.", job_id=job_id)
+
+    # ── TIPOS DE FALTA (motivo_falta — E-11/D-E4) ───────────────────────────
+    scraper.log("Importando tipos de falta (motivo_falta)...", job_id=job_id)
+    soup = _get(f"{BASE}/painel/cadastros/tipos-falta", "tipos-falta")
+    itens_tf = _parsear_tipos_falta(soup)
+    catalogo.extend(itens_tf)
+    scraper.log(f"{len(itens_tf)} tipos de falta importados.", job_id=job_id)
 
     scraper.log(f"Catálogo Evoluir concluído: {len(catalogo)} itens.", job_id=job_id)
     return {"catalogo": catalogo}
