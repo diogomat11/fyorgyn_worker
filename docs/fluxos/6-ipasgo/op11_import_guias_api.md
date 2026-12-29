@@ -32,8 +32,19 @@ Para evitar duplicação ou falta de informações críticas, a OP11 converte os
   - Soma as quantidades baseadas na quantidade total de itens (sessões solicitadas) e quantos deles têm status `"Autorizado"` (sessões autorizadas).
 
 ### 2.4 Retorno das Guias e Persistência Externa (Desacoplamento do Banco de Dados)
-- Todos os registros normalizados entram em uma matriz `todas_guias_extraidas`.
+- Todos os registros normalizados entram em uma matriz `todas_guias_extraidas`. Cada linha leva também `url_relatorio` (campo `Url` que o portal devolve no `Localizar`: a URL do relatório em PDF daquela guia).
 - A persistência local direta (`_save_rows_local`) foi desabilitada no worker para manter o total desacoplamento e isolamento do banco público de produção.
-- Ao final, a rotina retorna ao dispatcher `todas_guias_extraidas`.
-- O `backend_worker` devolve essa matriz no payload JSON de resultado do Job para o webhook cadastrado.
+- Ao final, a rotina retorna ao dispatcher `{"data": todas_guias_extraidas, "guias_sem_pdf": [...]}` — **dict com `data` + chave extra** (ver 2.5). O `server.py` repassa as chaves extras no envelope do job.
+- O `backend_worker` devolve esse payload JSON de resultado do Job para o webhook cadastrado.
 - O Hub Backend (ou cliente integrador), ao receber a notificação de sucesso via webhook, realiza a validação de propriedade (`user_id` / multitenancy) e persiste/atualiza as guias e carteirinhas em seu banco de dados local.
+
+### 2.5 PDF oficial das guias com senha (detecção → OP12 assíncrona)
+- A importação **detecta, mas não baixa**: guias com senha (`senha`/`has_senha`), deduplicadas por número da guia, têm a existência do PDF checada no Storage em paralelo (`anexo_storage_existe`, chave `infra/supabase_store.chave_pdf_guia`).
+- As que ainda não têm PDF vão em `guias_sem_pdf`: `[{"guia", "guia_prestador", "url_relatorio"}]` (`url_relatorio` é o campo `Url` do portal, que chega como caminho relativo `/Relatorios/...`; a OP12 completa com a origem do portal).
+- Ao consumir o resultado, o hub (`guias_sync_service._agendar_op12_pdf_guias`) cria **um job OP12 encadeado (`depending_id`) por guia** para baixar o PDF oficial do portal e armazená-lo — a importação não navega para relatório nenhum.
+- Idempotente: guia com PDF já armazenado não gera job; guia com OP12 pendente/em processo não gera outro.
+
+### 2.6 Chamadores internos (contrato de retorno)
+A OP11 é reutilizada por outras OPs via `scraper.execute_op("op11_import_guias_api", ...)`. Como passou a devolver dict, os chamadores fazem o unwrap de `data`:
+- **OP1 (autorização):** roda a OP11 para importar a guia recém-autorizada; repassa as linhas em `op11_data` (formato que o hub já consome) e `guias_sem_pdf` em chave ao lado — a guia acaba de ganhar senha, e é daí que nasce a OP12 do PDF dela.
+- **OP15 / OP22:** usam só as linhas (`resultado["data"]`).

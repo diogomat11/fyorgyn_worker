@@ -5,6 +5,14 @@ import logging
 
 from core.historico_observacoes import build_historico_param
 
+BASE_PORTAL = "https://novowebplanipasgo.facilinformatica.com.br"
+
+
+def _eh_pdf(data_bytes):
+    """True se o corpo começa com o marcador de PDF (%PDF, tolerando BOM/espaços)."""
+    return bool(data_bytes) and data_bytes.lstrip()[:4] == b"%PDF"
+
+
 class WebPlanClient:
     def __init__(self, driver, referer_url=None):
         """
@@ -625,6 +633,53 @@ class WebPlanClient:
                     raise e
                 time.sleep(2)
 
+    def url_relatorio_guia_spsadt(self, guia, guia_prestador):
+        """URL do relatório oficial (PDF) da guia SPSADT — a mesma que o portal
+        abre no ícone de impressão e devolve no campo `Url` do Localizar."""
+        from urllib.parse import urlencode
+        return (
+            f"{BASE_PORTAL}/Relatorios/NovaViewRelatorioGuiaSPSADT?"
+            + urlencode({"NumGuiaOperadora": guia, "NumGuiaPrestador": guia_prestador})
+        )
+
+    def download_pdf_relatorio_guia(self, guia, guia_prestador, url=None, log=None):
+        """
+        GET do relatório oficial da guia. O portal responde o próprio arquivo
+        PDF nessa URL (é o que o visualizador de PDF do navegador exibe) — não
+        é página HTML nem "print" da tela.
+
+        `url` só é aceita se apontar para o próprio portal (os cookies da
+        sessão nunca saem para outro host); senão a URL é montada pela guia.
+        Retorna os bytes do PDF. Resposta que não é PDF (ex.: HTML de sessão
+        expirada ou de erro) renova a sessão e tenta mais uma vez; persistindo,
+        lança ValueError descrevendo o que o portal devolveu.
+        """
+        alvo = url if (url or "").startswith(BASE_PORTAL + "/") else self.url_relatorio_guia_spsadt(guia, guia_prestador)
+        recebido = ""
+        for attempt in range(2):
+            resp = self.session.get(
+                alvo,
+                headers={
+                    "Referer": f"{BASE_PORTAL}/GuiasTISS/LocalizarProcedimentos",
+                    "Accept": "application/pdf,*/*;q=0.8",
+                },
+                timeout=120,
+            )
+            if _eh_pdf(resp.content):
+                return resp.content
+            recebido = (
+                f"Status {resp.status_code}, Content-Type "
+                f"'{resp.headers.get('Content-Type', '?')}', {len(resp.content)} bytes"
+            )
+            if log:
+                log(f"Relatório da guia {guia} não veio como PDF ({recebido}).", level="WARN")
+            if attempt == 0:
+                self.refresh_session()
+                time.sleep(2)
+        raise ValueError(
+            f"Portal não devolveu o PDF do relatório da guia {guia} ({recebido})."
+        )
+
     # ── Recurso de Glosa (OP10 importação / OP16 envio de justificativas) ──
 
     def _recurso_glosa_headers(self):
@@ -1091,3 +1146,95 @@ class WebPlanClient:
                 f"Erro no AnexarArquivoGuia (guia {numero_guia}, arquivo {nome_arquivo}): {e}"
             )
             raise e
+
+    # ── Nota Fiscal / Fatura (OP23) e Cancelamento de guia (OP24) ──
+
+    def get_dados_nota_fatura(self, fatura, codigo_entidade, tipo_entidade, referer=None):
+        """
+        OP23 - POST /Relatorios/GetDadosNotaFatura (application/x-www-form-urlencoded)
+
+        Dados da fatura/NF no WebPlan: chave = nº da fatura (ex. '1915273'),
+        codigoEntidade = prefixo do CódigoPrestador (ex. '00631'), tipoEntidade
+        = '2'. Validado ao vivo em 19/12/2026 (sem token anti-forgery; a
+        proteção é a sessão). Leitura apenas — não emite nota.
+        """
+        url = f"{BASE_PORTAL}/Relatorios/GetDadosNotaFatura"
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "X-Requested-With": "XMLHttpRequest",
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Referer": referer or f"{BASE_PORTAL}/GuiasTISS/Relatorios/ViewRelatorioServicos",
+        }
+        payload = {
+            "chave": str(fatura),
+            "codigoEntidade": str(codigo_entidade),
+            "tipoEntidade": str(tipo_entidade),
+        }
+
+        for attempt in range(3):
+            try:
+                resp = self.session.post(url, headers=headers, data=payload, timeout=60)
+                if 'text/html' in resp.headers.get('Content-Type', ''):
+                    if attempt < 2:
+                        self.refresh_session()
+                        time.sleep(2)
+                        continue
+                    raise ValueError(
+                        f"Sessão Rejeitada no GetDadosNotaFatura (Retornou HTML). "
+                        f"Status: {resp.status_code}. URL: {resp.url}"
+                    )
+                resp.raise_for_status()
+                data = resp.json()
+                if isinstance(data, str):
+                    data = json.loads(data)
+                if isinstance(data, dict) and data.get("HasError", False):
+                    raise ValueError(f"API Error GetDadosNotaFatura: {data.get('Message') or data.get('ErrorMessage')}")
+                return data
+            except Exception as e:
+                logging.error(f"Erro no GetDadosNotaFatura (fatura {fatura}): {e}")
+                if attempt == 2:
+                    raise e
+                time.sleep(3)
+
+    def cancelar_guia(self, campos, referer=None):
+        """
+        OP24 - POST /LocalizarProcedimentos/Cancelar (application/x-www-form-urlencoded)
+
+        `campos` é uma LISTA de pares (chave, valor) na ordem do viewmodel da
+        tela LocalizarProcedimentos (~489 pares no HAR de referência:
+        escalares da guia + ChavesUtLib[]/Situacoes[]/Itens[i][campo] + flags
+        de tela). Lista (e não dict) preserva ordem e chaves repetidas
+        (ChavesUtLib[] etc.), como na serialização do jQuery. Sem token
+        anti-forgery; a proteção é a sessão. Resposta de sucesso:
+        {"Guias":[{"NumeroGuiaPrestador":…,"StatusCancelamentoGuia":0}],…}.
+        """
+        url = f"{BASE_PORTAL}/LocalizarProcedimentos/Cancelar"
+        headers = self._localizar_headers()
+        headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+        if referer:
+            headers["Referer"] = referer
+
+        for attempt in range(3):
+            try:
+                resp = self.session.post(url, headers=headers, data=campos, timeout=60)
+                if 'text/html' in resp.headers.get('Content-Type', ''):
+                    if attempt < 2:
+                        self.refresh_session()
+                        time.sleep(2)
+                        continue
+                    raise ValueError(
+                        f"Sessão Rejeitada no Cancelar (Retornou HTML). "
+                        f"Status: {resp.status_code}. URL: {resp.url}"
+                    )
+                resp.raise_for_status()
+                data = resp.json()
+                if isinstance(data, str):
+                    data = json.loads(data)
+                if isinstance(data, dict) and data.get("HasError", False):
+                    raise ValueError(f"API Error Cancelar: {data.get('Message') or data.get('ErrorMessage')}")
+                return data
+            except Exception as e:
+                logging.error(f"Erro no Cancelar de guia: {e}")
+                if attempt == 2:
+                    raise e
+                time.sleep(3)

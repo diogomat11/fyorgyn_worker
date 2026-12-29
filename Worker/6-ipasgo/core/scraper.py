@@ -213,12 +213,18 @@ class IpasgoScraper(BaseScraper):
 
         # Varredura rápida do modal aviso-pos-login do WebPlan antes de cada
         # OP (pode aparecer após abrir a aba do WebPlan e em qualquer OP).
+        # O logger precisa aceitar `level` (a varredura avisa em WARN quando o
+        # modal não sai) e leva o job_id para a linha aparecer na view do job.
         try:
             from core.utils import fechar_aviso_webplan
 
             if getattr(self, "driver", None) is not None:
-                if fechar_aviso_webplan(self.driver, log=lambda m: self.log(str(m), level="WARN")):
-                    self.log(f"Modal aviso-pos-login fechado antes de {op_name}")
+                _jid = getattr(self, "_current_job_id", None)
+                if fechar_aviso_webplan(
+                    self.driver,
+                    log=lambda m, level="WARN", **_: self.log(str(m), level=level, job_id=_jid),
+                ):
+                    self.log(f"Modal aviso-pos-login fechado antes de {op_name}", job_id=_jid)
         except Exception as sweep_err:
             self.log(f"Aviso: varredura do modal aviso-pos-login falhou: {sweep_err}", level="WARN")
 
@@ -293,6 +299,10 @@ class IpasgoScraper(BaseScraper):
             "op21_anexar_recurso_glosa": "op21_anexar_recurso_glosa",
             "22": "op22_gerenciar_anexo_guia",
             "op22_gerenciar_anexo_guia": "op22_gerenciar_anexo_guia",
+            "23": "op23_dados_nota_fatura",
+            "op23_dados_nota_fatura": "op23_dados_nota_fatura",
+            "24": "op24_cancelar_guia",
+            "op24_cancelar_guia": "op24_cancelar_guia",
             "13_poll": "op13_poll_lote",
             "Execução": "op4_confirma_guia",
             "execucao": "op4_confirma_guia",
@@ -476,7 +486,14 @@ class IpasgoScraper(BaseScraper):
 
         execution.end_time = datetime.now()
         execution.duration_seconds = int((execution.end_time - start_time).total_seconds())
-        execution.items_found = len(results) if isinstance(results, list) else 1
+        # OPs que devolvem {"data": [...], <extras>} (ex.: OP11 com guias_sem_pdf)
+        # contam as linhas de "data", e não 1.
+        if isinstance(results, list):
+            execution.items_found = len(results)
+        elif isinstance(results, dict) and isinstance(results.get("data"), list):
+            execution.items_found = len(results["data"])
+        else:
+            execution.items_found = 1
         
         if execution.status != "success":
             execution.error_message = error_msg[:1000] if error_msg else "Unknown Error"

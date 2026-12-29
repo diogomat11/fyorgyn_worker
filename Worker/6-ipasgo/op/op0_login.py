@@ -490,12 +490,13 @@ def run(scraper: BaseScraper, job_data: dict) -> list[dict]:
             pass
         scraper.log("Facplan aberto e aba focada no IPASGO", job_id=job_id)
 
-        # Aviso pós-login do WebPlan: aguarda carregamento e fecha se surgir
+        # Aviso pós-login do WebPlan: aguarda carregamento e fecha se surgir.
+        # O logger aceita `level`: sucesso sai como INFO e "modal não saiu" como WARN.
         try:
             from core.utils import aguardar_e_fechar_aviso_webplan
 
             if aguardar_e_fechar_aviso_webplan(
-                driver, log=lambda m: scraper.log(str(m), level="WARN", job_id=job_id)
+                driver, log=lambda m, level="INFO", **_: scraper.log(str(m), level=level, job_id=job_id)
             ):
                 scraper.log("Modal aviso-pos-login fechado após abrir WebPlan", job_id=job_id)
         except Exception as aviso_err:

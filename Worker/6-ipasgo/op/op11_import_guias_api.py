@@ -3,6 +3,7 @@ import sys
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
@@ -16,7 +17,7 @@ if _mod_root not in sys.path:
 from core.webplan_client import WebPlanClient
 from core.historico_observacoes import normalizar_historico
 from core.anexos_guia import normalizar_anexos_guia
-from infra.supabase_store import upload_anexo_storage
+from infra.supabase_store import upload_anexo_storage, anexo_storage_existe, chave_pdf_guia
 from config.constants import (
     X_LOCALIZAR_NOTY_CONTAINER,
     X_LOCALIZAR_NOTY_FECHAR,
@@ -334,13 +335,18 @@ def run(scraper, job_data):
                 nome_terapia = primeiro_item.get("Descricao", "")
                 
                 # Contagens escopo do CodigoAMB
-                # Se o grupo de itens com o mesmo código tiver len > 1, a quantidade solicitada de sessões será len(itens_do_grupo) - 1,
-                # e a contagem de sessões autorizadas será baseada nos itens individuais excluindo o primeiro item (cabeçalho de autorização).
-                # Caso contrário (item único, como consultas médicas), conta-se normalmente.
+                # Item de sessão aprovado pode vir 'Autorizado' OU 'Liberado': na
+                # liberação PARCIAL o portal marca as sessões aprovadas como
+                # 'Liberado' e as demais como 'Negado'/'Pendente' — ex. guia
+                # 28195488: 25 solicitadas = 20 'Liberado' + 5 'Negado' e o
+                # CodigoAMBESituacoes resume "20 - <código> - Liberado".
+                # Contar Autorizado + Liberado (antes só 'autorizado' → 0 autorizado
+                # em toda guia parcialmente autorizada).
+                estados_aprovados_item = ("autorizado", "liberado")
                 qtde_solicitada = len(itens_do_grupo)
                 sessoes_autorizadas = sum(
                     1 for it in itens_do_grupo
-                    if str(it.get("Situacao", "")).strip().lower() == "autorizado"
+                    if str(it.get("Situacao", "")).strip().lower() in estados_aprovados_item
                 )
                 
                 guia_normalizada = {
@@ -361,7 +367,9 @@ def run(scraper, job_data):
                     "sessoes_autorizadas": sessoes_autorizadas,
                     "necessita_senha": necessita_senha,
                     "has_senha": has_senha,
-                    "email_beneficiario": item.get("EmailBeneficiario")
+                    "email_beneficiario": item.get("EmailBeneficiario"),
+                    # URL do relatório em PDF que o próprio portal devolve por guia
+                    "url_relatorio": item.get("Url"),
                 }
                 todas_guias_extraidas.append(guia_normalizada)
         
@@ -445,5 +453,40 @@ def run(scraper, job_data):
                 g["historico_observacoes"] = historico
             if chave in anexos_por_guia:
                 g["anexos_guia"] = anexos_por_guia[chave]
-    
-    return todas_guias_extraidas
+
+    # ══════════════════════════════════════════════════════════════════════
+    # 5. PDF oficial das guias com senha — a importação apenas DETECTA. Guia
+    #    com senha e sem PDF armazenado na hub vai na lista `guias_sem_pdf`
+    #    do resultado; a hub (consumidor do resultado) cria um job OP12
+    #    encadeado por guia para baixar o PDF do portal de forma assíncrona.
+    #    Aqui não se navega nem se gera PDF: a importação fica leve e o PDF
+    #    armazenado é o oficial do portal (relatório em PDF), nunca um print.
+    # ══════════════════════════════════════════════════════════════════════
+    guias_com_senha = {}
+    for g in todas_guias_extraidas:
+        if not (g.get("senha") or g.get("has_senha")):
+            continue
+        guia_num = str(g.get("numero_guia") or "").strip()
+        guia_prest = str(g.get("guia_prestador") or "").strip()
+        if guia_num and guia_prest and guia_num not in guias_com_senha:
+            guias_com_senha[guia_num] = {
+                "guia": guia_num,
+                "guia_prestador": guia_prest,
+                "url_relatorio": str(g.get("url_relatorio") or "").strip(),
+            }
+
+    guias_sem_pdf = []
+    if guias_com_senha:
+        chaves = {num: chave_pdf_guia(num) for num in guias_com_senha}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            ja_armazenado = dict(zip(chaves, pool.map(anexo_storage_existe, chaves.values())))
+        guias_sem_pdf = [guias_com_senha[num] for num in chaves if not ja_armazenado[num]]
+        scraper.log(
+            f"OP11 - Guias com senha: {len(guias_com_senha)} | PDF já armazenado: "
+            f"{len(guias_com_senha) - len(guias_sem_pdf)} | sem PDF → OP12 agendada pela hub: {len(guias_sem_pdf)}.",
+            job_id=job_id
+        )
+
+    # Dict com "data" + chave extra: server.py/dispatcher repassam as chaves
+    # extras no envelope e o consumidor do hub lê result_data["guias_sem_pdf"].
+    return {"data": todas_guias_extraidas, "guias_sem_pdf": guias_sem_pdf}

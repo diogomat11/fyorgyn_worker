@@ -10,6 +10,30 @@ def _env():
     }
 
 
+PASTA_GUIAS_IPASGO = "ipasgo_guias"
+
+
+def _safe_segmento(valor, padrao):
+    """Segmento de chave seguro para o Storage (mesma regra para guia e nome)."""
+    import re
+    return re.sub(r"[^0-9A-Za-z_-]", "_", str(valor or "").strip()) or padrao
+
+
+def nome_pdf_guia(guia):
+    """Nome do arquivo do PDF oficial da guia: guia_<numero>.pdf"""
+    return f"guia_{_safe_segmento(guia, '0')}.pdf"
+
+
+def chave_pdf_guia(guia):
+    """
+    Chave determinística do PDF oficial da guia no bucket 'anexos':
+    ipasgo_guias/<guia>/guia_<guia>.pdf — o mesmo formato que
+    upload_anexo_storage(guia, nome_pdf_guia(guia), ...) gera, e o mesmo que o
+    backend valida em /guias/anexos/view e o frontend monta para abrir o PDF.
+    """
+    return f"{PASTA_GUIAS_IPASGO}/{_safe_segmento(guia, '0')}/{nome_pdf_guia(guia)}"
+
+
 def upload_anexo_storage(guia, nome, data_bytes, content_type="application/pdf", logger=None):
     """
     Salva um anexo de guia do IPASGO no bucket 'anexos' do Supabase Storage
@@ -18,9 +42,9 @@ def upload_anexo_storage(guia, nome, data_bytes, content_type="application/pdf",
     Retorna a `storage_key` ou None em caso de erro.
     """
     import re
-    safe_guia = re.sub(r"[^0-9A-Za-z_-]", "_", str(guia or "").strip()) or "sem_guia"
+    safe_guia = _safe_segmento(guia, "sem_guia")
     safe_nome = re.sub(r'[\\/*?:"<>|]', "_", str(nome or "anexo.pdf").strip()).replace(" ", "")
-    storage_key = f"ipasgo_guias/{safe_guia}/{safe_nome}"
+    storage_key = f"{PASTA_GUIAS_IPASGO}/{safe_guia}/{safe_nome}"
 
     env = _env()
     use_storage = os.getenv("USE_SUPABASE_STORAGE", "").strip().lower() in ("1", "true", "yes", "on")
@@ -55,6 +79,40 @@ def upload_anexo_storage(guia, nome, data_bytes, content_type="application/pdf",
         if logger:
             logger.warning(f"Erro no fallback local de anexo: {e}")
         return None
+
+def anexo_storage_existe(storage_key, bucket="anexos"):
+    """
+    True se o objeto já existe no bucket do Supabase Storage (HEAD) ou no
+    fallback local backend/uploads/anexos/. Usado pela OP11 para pular guias
+    cujo PDF já foi armazenado (idempotência).
+    """
+    key = (storage_key or "").strip().lstrip("/")
+    if not key:
+        return False
+    env = _env()
+    use_storage = os.getenv("USE_SUPABASE_STORAGE", "").strip().lower() in ("1", "true", "yes", "on")
+    if use_storage and env["url"] and env["key"]:
+        try:
+            r = requests.head(
+                f"{env['url']}/storage/v1/object/{bucket}/{key}",
+                headers={"Authorization": f"Bearer {env['key']}"},
+                timeout=15,
+            )
+            if r.status_code == 200:
+                return True
+            if r.status_code == 404:
+                pass  # não existe no storage; segue para o fallback local
+        except Exception:
+            pass  # segue para o fallback local
+
+    try:
+        repo_root = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "..", "..", "..")
+        )
+        return os.path.isfile(os.path.join(repo_root, "backend", "uploads", "anexos", *key.split("/")))
+    except Exception:
+        return False
+
 
 def save_rows(rows, logger):
     env = _env()

@@ -942,6 +942,17 @@ def run(scraper: "BaseScraper", job_data: dict) -> dict:
             scraper.log(f"[OP1] OP11 retornou erro (guia já autorizada): {e}", level="WARN", job_id=job_id)
             op11_result = []
 
+        # A OP11 devolve {"data": <linhas>, "guias_sem_pdf": [...]}. As linhas
+        # seguem em op11_data (formato que a hub já consome); a lista de guias
+        # com senha e sem PDF segue na chave ao lado para a hub agendar a OP12
+        # (download do PDF oficial) — a guia acaba de ser autorizada.
+        if isinstance(op11_result, dict):
+            op11_linhas = op11_result.get("data") or []
+            guias_sem_pdf = op11_result.get("guias_sem_pdf") or []
+        else:
+            op11_linhas = op11_result or []
+            guias_sem_pdf = []
+
         # ── Resultado final ──────────────────────────────────────────────────
         result = {
             "status": "autorizado",
@@ -949,7 +960,8 @@ def run(scraper: "BaseScraper", job_data: dict) -> dict:
             "guia_prestador": guia_prestador,
             "data_solicitacao": data_solicit,
             "beneficiario": nome_benef_val,
-            "op11_data": op11_result,
+            "op11_data": op11_linhas,
+            "guias_sem_pdf": guias_sem_pdf,
         }
         scraper.log(f"[OP1] Concluído com sucesso. Guia: #{numero_guia}", job_id=job_id)
         return result

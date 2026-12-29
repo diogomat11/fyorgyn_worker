@@ -61,7 +61,11 @@ def _rodar_op11_da_guia(scraper, job_data, guia):
     op11_job_data["skip_login"] = True
     op11_job_data.pop("data_ini", None)
     op11_job_data.pop("data_fim", None)
-    return scraper.execute_op("op11_import_guias_api", op11_job_data) or []
+    # A OP11 devolve {"data": <linhas>, "guias_sem_pdf": [...]}; aqui só importam as linhas.
+    resultado = scraper.execute_op("op11_import_guias_api", op11_job_data)
+    if isinstance(resultado, dict):
+        return resultado.get("data") or []
+    return resultado or []
 
 
 def _descobrir_guia_prestador(scraper, job_data, guia):

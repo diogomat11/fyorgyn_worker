@@ -115,6 +115,18 @@ def _is_job_agendamento(db, job):
     return mapa.get(job.id_convenio) == "agendamento"
 
 
+# OP5/OP12 do IPASGO = baixar o PDF oficial da guia do portal e armazenar na
+# hub (não imprimem mais). A tag ":impressao" na porta do worker é OPCIONAL —
+# serve para dedicar uma porta/máquina a essas OPs. Sem nenhum worker com a
+# tag, esses jobs seguem para os workers genéricos.
+_ROTINAS_IMPRESSAO = {"5", "op5_impress_guia", "12", "op12_impressao_api"}
+
+
+def _is_job_impressao(job):
+    """Job de OP5/OP12 (download do PDF da guia)? Mesma lista do backend jobs.py."""
+    return str(job.rotina or "").lower() in _ROTINAS_IMPRESSAO
+
+
 def _rotinas_ativas_por_integrador(db):
     """{id_integrador: set(rotinas ativas)} do catálogo worker.integrador_operacoes (TTL 5min)."""
     now = time.time()
@@ -548,7 +560,8 @@ def _parse_server_urls(server_urls_str):
       - Generic: "http://127.0.0.1:9000,http://127.0.0.1:9001"
       - Convenio specific: "http://127.0.0.1:9000:2"
       - Operacao type specific: "http://127.0.0.1:9005:agendamento"
-    
+                                   "http://127.0.0.1:9007:impressao" (headful p/ OP5/OP12)
+
     Returns: dict of {url: {"tipo_operacao": str|None, "convenio_ids": list|None}}
     """
     server_convenio_map = {}
@@ -560,7 +573,7 @@ def _parse_server_urls(server_urls_str):
         if colon_count >= 3:
             url_part, last = entry.rsplit(":", 1)
             last_clean = last.lower()
-            if last_clean in ("agendamento", "convenio"):
+            if last_clean in ("agendamento", "convenio", "impressao"):
                 server_convenio_map[url_part] = {"tipo_operacao": last_clean, "convenio_ids": None}
             elif last.isdigit():
                 conv_id = int(last)
@@ -1033,17 +1046,27 @@ def run_dispatcher(server_urls_str=None, stagger=15, log_queue=None, cmd_queue=N
                 def pick_server(job, idle_servers):
                     """Pick the best idle server for this job using priority rules and operation type isolation."""
                     is_agendamento_job = _is_job_agendamento(db, job)
-                    
+                    is_impressao_job = _is_job_impressao(job)
+                    # Isolamento de impressão só quando existe worker ":impressao"
+                    # configurado; sem ele, os jobs de impressão vão aos genéricos.
+                    has_impressao_worker = any(
+                        (c or {}).get("tipo_operacao") == "impressao"
+                        for c in server_convenio_map.values()
+                    )
+
                     # Filter idle servers strictly by tipo_operacao
                     candidate_servers = []
                     for s in idle_servers:
                         cfg_info = server_convenio_map.get(s, {})
                         srv_tipo = cfg_info.get("tipo_operacao") if isinstance(cfg_info, dict) else None
-                        if is_agendamento_job:
+                        if is_impressao_job and has_impressao_worker:
+                            if srv_tipo == "impressao":
+                                candidate_servers.append(s)
+                        elif is_agendamento_job:
                             if srv_tipo == "agendamento":
                                 candidate_servers.append(s)
                         else:
-                            if srv_tipo != "agendamento":
+                            if srv_tipo not in ("agendamento", "impressao"):
                                 candidate_servers.append(s)
                                 
                     if not candidate_servers:
