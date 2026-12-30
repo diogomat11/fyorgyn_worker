@@ -407,6 +407,89 @@ def grade_dia(params):
          "nome_paciente": "Paciente Grade", "nome_profissional": "Prof", "sala": "Sala 1"}])
 
 
+# ── 2c. planos pelo detalhe guiado pelo hub (V5.2b): o hub manda id_externo = CHAVE COMPOSTA ──
+print("\n== _planos_do_detalhe: hub manda id_externo (chave composta), não UUID ==")
+
+
+def _it(nome, data, sala, prof, uuid, plano=None, status="concluida"):
+    return {"nome_paciente": nome, "data": data, "sala": sala, "nome_profissional": prof,
+            "status": status, "agenda_id": uuid, "nome_plano_saude": plano}
+
+
+def _chave_hub(a):
+    # a fórmula do _chave_de do guias_sync_service: concatenação crua dos campos do payload
+    return "|".join(str(a.get(k) or "") for k in ("nome_paciente", "data", "sala", "nome_profissional"))
+
+
+D_URL = op9.DETALHE_URL.format
+M1 = _it("Maria da Silva", "2026-12-18 08:00:00", "Sala 8B", "Ana Souza", "m-1")
+M2 = _it("João Pereira", "2026-12-17 09:00:00", "Sala 8A", "Bia Lima", "m-2")
+M3 = _it("Com Plano", "2026-12-16 07:00:00", "Sala 2", "Ana Souza", "m-3", plano="Ipasgo")
+
+sess = Sessao({
+    D_URL(uuid="m-1"): Resp(200, url="d", js={"nome_plano_saude": "Ipasgo", "plano_saude_id": "p-6"}),
+    D_URL(uuid="m-2"): Resp(200, url="d", js={"nome_plano_saude": "Bradesco Especial", "plano_saude_id": "p-1"}),
+})
+cont = Counter()
+a1, a2, a3 = dict(M1), dict(M2), dict(M3)
+# o hub manda id_externo = chave composta (o 2º com caixa/acento de um texto antigo gravado)
+pend = [_chave_hub(M1), "joão pereira|2026-12-17 09:00:00|sala 8a|bia lima"]
+op9._planos_do_detalhe(sess, [a1, a2, a3], cont, prioridade_ids=pend)
+chamadas = {u for u, _ in sess.chamadas}
+check("casa 2 de 2 pela chave composta (norm cobre texto antigo: caixa/acento)",
+      cont.get("plano_detalhe_ids_casados") == 2, str(dict(cont)))
+check("conta os recebidos do hub", cont.get("plano_detalhe_ids_recebidos") == 2)
+check("plano preenchido nos casados (detalhe lido pelo agenda_id)",
+      a1["nome_plano_saude"] == "Ipasgo" and a1.get("plano_saude_id") == "p-6"
+      and a2["nome_plano_saude"] == "Bradesco Especial")
+check("sem plano na grade conta 2 (o item com plano fica fora)", cont.get("plano_sem_plano_na_grade") == 2)
+check("nenhum detalhe além dos casados", chamadas == {D_URL(uuid="m-1"), D_URL(uuid="m-2")}, str(chamadas))
+check("preenchidos/erro no contador", cont.get("plano_no_detalhe") == 2 and cont.get("plano_detalhe_erro") == 0)
+
+# regressão do bug original: lista com UUID não casa (o hub não guarda UUID — D-E1)
+cont = Counter()
+sess = Sessao({})
+op9._planos_do_detalhe(sess, [dict(M1)], cont, prioridade_ids=["m-1"])
+check("lista com UUID não casa nada e nada é lido",
+      cont.get("plano_detalhe_ids_casados") == 0 and not sess.chamadas, str(dict(cont)))
+
+# lista vazia: o hub diz que nada está pendente
+cont = Counter()
+sess = Sessao({})
+op9._planos_do_detalhe(sess, [dict(M1)], cont, prioridade_ids=[])
+check("lista vazia: nada lido", cont.get("plano_detalhe_ids_recebidos") == 0 and not sess.chamadas)
+
+# sem lista: todos os sem plano (comportamento V5.2 original)
+cont = Counter()
+a = dict(M1)
+sess = Sessao({D_URL(uuid="m-1"): Resp(200, url="d", js={"nome_plano_saude": "Ipasgo"})})
+op9._planos_do_detalhe(sess, [a, dict(M3)], cont, prioridade_ids=None)
+check("sem lista: lê o que está sem plano", cont.get("plano_no_detalhe") == 1 and a["nome_plano_saude"] == "Ipasgo")
+
+# limite por job: só os primeiros PLANO_DETALHE_LIMITE (por data), o resto fica
+_limite_velho = op9.PLANO_DETALHE_LIMITE
+op9.PLANO_DETALHE_LIMITE = 1
+try:
+    cont = Counter()
+    sess = Sessao({D_URL(uuid="m-2"): Resp(200, url="d", js={"nome_plano_saude": "Bradesco Especial"}),
+                   D_URL(uuid="m-1"): Resp(200, url="d", js={"nome_plano_saude": "Ipasgo"})})
+    a1, a2 = dict(M1), dict(M2)
+    op9._planos_do_detalhe(sess, [a1, a2], cont, prioridade_ids=None)
+    check("limite por job: 1 lido (o de data mais antiga), 1 fica para o próximo sync",
+          cont.get("plano_no_detalhe") == 1 and cont.get("plano_limite") == 1
+          and a2["nome_plano_saude"] == "Bradesco Especial" and not a1.get("nome_plano_saude"))
+finally:
+    op9.PLANO_DETALHE_LIMITE = _limite_velho
+
+# detalhe 401 com token → SessaoExpirada (login + retry)
+sess401 = Sessao({D_URL(uuid="m-1"): Resp(401, text="token", url="d")})
+try:
+    op9._planos_do_detalhe(sess401, [dict(M1)], Counter(), prioridade_ids=None)
+    check("detalhe 401 com token → SessaoExpirada", False, "não levantou")
+except op9.SessaoExpirada as e:
+    check("detalhe 401 com token → SessaoExpirada (login + retry)", isinstance(e, ConnectionError))
+
+
 print("\n== run(): fluxo normal ==")
 sess = Sessao({
     op9.RELATORIO_URL: Resp(200, html_relatorio(UMA)),

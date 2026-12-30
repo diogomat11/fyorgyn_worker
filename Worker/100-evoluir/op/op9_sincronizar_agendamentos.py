@@ -375,17 +375,24 @@ def _planos_do_detalhe(sess, agendamentos, cont, prioridade_ids=None):
     não resolvia o convênio no de-para (virava pendente/NULL). O detalhe do
     atendimento traz nome_plano_saude + plano_saude_id: busca limitada a
     PLANO_DETALHE_LIMITE por job (1–4 s cada). O HUB diz o que ainda está pendente
-    (`plano_detalhe_ids` no job — linhas com id_convenio NULL na janela); sem a lista,
-    pega os primeiros por data. O resto segue pendente para os syncs seguintes.
-    Nunca derruba a sincronização. Loga progresso a cada 50 detalhes."""
+    (`plano_detalhe_ids` no job — linhas com id_convenio NULL na janela). O hub NÃO
+    guarda o UUID do portal (D-E1): a lista vem com id_externo = chave composta
+    nome|data|sala|profissional — a mesma concatenação dos campos do payload
+    (casamento norm: texto gravado antigo, com caixa/acento diferente, também casa).
+    Sem a lista, pega os primeiros por data. O resto segue pendente para os syncs
+    seguintes. Nunca derruba a sincronização. Loga progresso a cada 50 detalhes."""
+    def _chave_do_hub(a):
+        return "|".join(str(a.get(k) or "") for k in ("nome_paciente", "data", "sala", "nome_profissional"))
+
     faltando = sorted(
         (a for a in agendamentos if not a.get("nome_plano_saude") and a.get("agenda_id")),
         key=lambda a: str(a.get("data") or ""))
     cont["plano_sem_plano_na_grade"] = len(faltando)
     if prioridade_ids is not None:
-        alvo = set(str(x) for x in prioridade_ids)
-        selecionados = [a for a in faltando if str(a["agenda_id"]).lower() in alvo]
+        alvo = {_norm(x) for x in (str(p or "") for p in prioridade_ids)}
+        selecionados = [a for a in faltando if _norm(_chave_do_hub(a)) in alvo]
         cont["plano_detalhe_ids_recebidos"] = len(prioridade_ids)
+        cont["plano_detalhe_ids_casados"] = len(selecionados)
     else:
         selecionados = faltando
     busca = selecionados[:PLANO_DETALHE_LIMITE]
@@ -739,7 +746,10 @@ def run(scraper, job_data):
         _planos_do_detalhe(sess, agendamentos, contagem, prioridade_ids=job_data.get("plano_detalhe_ids"))
         scraper.log(f"[Evoluir] Planos: {contagem.get('plano_no_detalhe', 0)} preenchidos no detalhe, "
                     f"{contagem.get('plano_sem_plano_na_grade', 0)} itens sem plano na grade, "
-                    f"{contagem.get('plano_limite', 0)} ficaram para o próximo sync.", job_id=job_id)
+                    f"{contagem.get('plano_limite', 0)} ficaram para o próximo sync"
+                    + (f" — pendentes do hub: {contagem.get('plano_detalhe_ids_casados', 0)} de "
+                       f"{contagem.get('plano_detalhe_ids_recebidos', 0)} casaram na grade."
+                       if "plano_detalhe_ids_recebidos" in contagem else "") + ".", job_id=job_id)
         # número da guia de cada atendimento (Pré-Faturamento + detalhe) — v5.1
         _guias_do_portal(sess, data_inicio, data_fim, agendamentos, contagem)
         for e in excluidos:
