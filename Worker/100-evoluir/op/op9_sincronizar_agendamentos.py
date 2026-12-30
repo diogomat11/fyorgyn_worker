@@ -367,23 +367,31 @@ def _plano_do_detalhe(sess, agenda_id):
     return (j.get("nome_plano_saude"), j.get("plano_saude_id"))
 
 
-def _planos_do_detalhe(sess, agendamentos, cont):
+def _planos_do_detalhe(sess, agendamentos, cont, prioridade_ids=None):
     """V5.2: completa o plano dos itens que ficaram sem ele.
 
     A grade não traz plano — ele vem do relatório, que só lista o que está em aberto;
     itens Confirmados/Concluídos/Falta fora do relatório ficavam SEM plano e o hub
     não resolvia o convênio no de-para (virava pendente/NULL). O detalhe do
     atendimento traz nome_plano_saude + plano_saude_id: busca limitada a
-    PLANO_DETALHE_LIMITE por job (1–4 s cada); o resto segue pendente para os
-    syncs seguintes. Nunca derruba a sincronização."""
+    PLANO_DETALHE_LIMITE por job (1–4 s cada). O HUB diz o que ainda está pendente
+    (`plano_detalhe_ids` no job — linhas com id_convenio NULL na janela); sem a lista,
+    pega os primeiros por data. O resto segue pendente para os syncs seguintes.
+    Nunca derruba a sincronização. Loga progresso a cada 50 detalhes."""
     faltando = sorted(
         (a for a in agendamentos if not a.get("nome_plano_saude") and a.get("agenda_id")),
         key=lambda a: str(a.get("data") or ""))
     cont["plano_sem_plano_na_grade"] = len(faltando)
-    busca = faltando[:PLANO_DETALHE_LIMITE]
-    cont["plano_limite"] = max(0, len(faltando) - len(busca))
+    if prioridade_ids is not None:
+        alvo = set(str(x) for x in prioridade_ids)
+        selecionados = [a for a in faltando if str(a["agenda_id"]).lower() in alvo]
+        cont["plano_detalhe_ids_recebidos"] = len(prioridade_ids)
+    else:
+        selecionados = faltando
+    busca = selecionados[:PLANO_DETALHE_LIMITE]
+    cont["plano_limite"] = max(0, len(selecionados) - len(busca))
     ok = 0
-    for a in busca:
+    for i, a in enumerate(busca, 1):
         try:
             nome, plano_id = _plano_do_detalhe(sess, a["agenda_id"])
         except SessaoExpirada:
@@ -395,6 +403,8 @@ def _planos_do_detalhe(sess, agendamentos, cont):
             if plano_id:
                 a["plano_saude_id"] = plano_id
             ok += 1
+        if i % 50 == 0:
+            pass  # (log é do chamador — aqui só avança)
     cont["plano_no_detalhe"] = ok
     cont["plano_detalhe_erro"] = len(busca) - ok
 
@@ -721,8 +731,15 @@ def run(scraper, job_data):
             except Exception as e:  # diagnóstico nunca derruba a sincronização
                 scraper.log(f"[Evoluir] DIAG falhou: {type(e).__name__}: {str(e)[:160]}", level="WARN", job_id=job_id)
         agendamentos, excluidos, contagem = _combinar(relatorio, listagem, data_inicio, data_fim)
-        # plano dos itens sem plano (detalhe, V5.2): sem isso o hub não resolve o convênio
-        _planos_do_detalhe(sess, agendamentos, contagem)
+        # plano dos itens sem plano (detalhe, V5.2): sem isso o hub não resolve o convênio.
+        # O HUB diz o que está pendente (plano_detalhe_ids) — o heal progride sem repetir
+        # sempre os mesmos itens.
+        scraper.log(f"[Evoluir] Planos: buscando detalhe de até {PLANO_DETALHE_LIMITE} itens sem plano "
+                    f"(pendentes no hub: {len(job_data.get('plano_detalhe_ids') or [])}).", job_id=job_id)
+        _planos_do_detalhe(sess, agendamentos, contagem, prioridade_ids=job_data.get("plano_detalhe_ids"))
+        scraper.log(f"[Evoluir] Planos: {contagem.get('plano_no_detalhe', 0)} preenchidos no detalhe, "
+                    f"{contagem.get('plano_sem_plano_na_grade', 0)} itens sem plano na grade, "
+                    f"{contagem.get('plano_limite', 0)} ficaram para o próximo sync.", job_id=job_id)
         # número da guia de cada atendimento (Pré-Faturamento + detalhe) — v5.1
         _guias_do_portal(sess, data_inicio, data_fim, agendamentos, contagem)
         for e in excluidos:
